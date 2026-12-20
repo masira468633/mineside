@@ -1,14 +1,14 @@
-# Protocole CraftSide v1 (brouillon)
+# Protocole MineSide v1 (brouillon)
 
 Statut : **brouillon de conception** (2026-12-20), à geler au début de P1. Toute implémentation doit produire des vecteurs de test golden partagés.
 
 ## 1. Transport et découverte
 
 - **TCP** sur le port `27431` (configurable côté mod), flux unique, messages framing binaire ci-dessous.
-- **TLS 1.3** obligatoire avant tout message applicatif (TLS 1.2 accepté uniquement si le téléphone ne supporte pas 1.3, avec suites AEAD uniquement).
-- **Certificat serveur** : ECDSA P-256 auto-signé, généré au premier lancement du mod, clé privée + certificat dans `config/craftside/identity` (permissions utilisateur). Le téléphone épingle le hash SHA-256 de la clé publique SPKI (SubjectPublicKeyInfo).
+- **TLS 1.3** obligatoire avant tout message applicatif (pas de repli TLS 1.2 : Android 13+ et Java 25 le supportent en natif).
+- **Certificat serveur** : ECDSA P-256 auto-signé, généré au premier lancement du mod, clé privée + certificat dans `config/mineside/identity` (permissions utilisateur). Le téléphone épingle le hash SHA-256 de la clé publique SPKI (SubjectPublicKeyInfo).
 - **Code d'appairage** : `code = (3 premiers octets de SHA-256(SPKI)) mod 1 000 000`, formaté en 6 chiffres avec zéros initiaux. Affiché par le PC et recalculé par le téléphone depuis le certificat reçu : si les deux codes diffèrent, l'utilisateur refuse (protection anti-MITM à l'appairage).
-- **Découverte Wi-Fi (optionnelle)** : le téléphone diffuse en UDP broadcast sur `27432` le datagramme ASCII `CRAFTSIDE?1`; le PC répond en unicast `CRAFTSIDE!1 <nom> <port>`. Aucune donnée sensible. Repli : IP saisie à la main.
+- **Découverte Wi-Fi (optionnelle)** : le téléphone diffuse en UDP broadcast sur `27432` le datagramme ASCII `MINESIDE?1`; le PC répond en unicast `MINESIDE!1 <nom> <port>`. Aucune donnée sensible. Repli : IP saisie à la main.
 - **USB** : `adb reverse tcp:27431 tcp:27431` côté PC ; le téléphone se connecte à `127.0.0.1:27431` (même protocole, TLS compris).
 
 ## 2. Trame
@@ -48,7 +48,7 @@ En-tête = **14 octets** : magic `43 53`, `ver=0x01`, `type`, `flags`, `rsvd`, `
 1. **TLS** : le téléphone vérifie l'épinglage SPKI s'il existe ; sinon mode appairage (certificat accepté temporairement pour calculer le code).
 2. **C→S `HELLO`** (`0x01`) : `u8 protoMax`, `string appVersion`, `string deviceId` (UUID aléatoire stable de l'app), `string deviceName`, `u8 authMode` (`0` = nouveau terminal, `1` = jeton existant).
 3. **S→C `HELLO_ACK`** (`0x02`) : `u8 proto`, `string modVersion`, `string serverName`, `string pairingHint` (`code` 6 chiffres si appairage ouvert, sinon vide), `u8 capabilities` (bits : carte, inventaire, événements, chat).
-4. **Appairage** (authMode 0) — le PC doit avoir `/craftside pair` actif (fenêtre 120 s) :
+4. **Appairage** (authMode 0) — le PC doit avoir `/mineside pair` actif (fenêtre 120 s) :
    - **C→S `PAIR`** (`0x03`) : `string code` (6 chiffres), `string deviceName`.
    - Le PC vérifie : fenêtre ouverte, code correct, pas de doublon `deviceId`. Il génère un jeton `token` (32 octets aléatoires), stocke `SHA-256(deviceId || token)` dans `devices.json`, répond :
    - **S→C `PAIR_OK`** (`0x04`) : `bytes token(32)`, `string deviceId`, `string worldHint`.

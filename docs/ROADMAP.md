@@ -1,37 +1,37 @@
-# Feuille de route — CraftSide
+# Feuille de route — MineSide
 
 Chaque phase se termine par un livrable testable sur le PC et le téléphone réels.
 
 ## P0 — Cadrage et squelette (fait le 2026-12-20)
-- [x] Dossier `craftside/`, README, architecture, protocole v1 brouillon, roadmap, dépôt Git local.
-- [ ] Réponses au cadrage : téléphone/Android, priorité Wi-Fi/USB, chargeur de mods, première priorité, nom.
-- [ ] Repérer/lancer Minecraft 26.4.1 + installer JDK 25 et Android SDK (hors phase de code).
+- [x] Dossier `mineside/`, README, architecture, protocole v1 brouillon, roadmap, dépôt Git local.
+- [x] Décisions : **MineSide**, Android 13+ (`minSdk 33`), Wi-Fi + USB dès P1, **Fabric**, MVP tableau de bord + inventaire, SKLauncher.
+- [ ] Installer SKLauncher + Java 25 + instance Fabric 26.4.1 ; JDK 25 et Android SDK (hors code).
 
-## P1 — Prototype de liaison locale (MVP technique)
-Objectif : voir les coordonnées et l'état du joueur sur le téléphone, en Wi-Fi **et** en USB.
+## P1 — Prototype de liaison locale + tableau de bord + inventaire
+Objectif : voir l'état du joueur et l'inventaire sur le téléphone, en Wi-Fi **et** en USB.
 
-- **Mod** `pc-mod/` : squelette Fabric 26.4.1 (Loom 1.19, Gradle 9.8.0, Java 25), config, `/craftside`, serveur TCP + TLS avec certificat auto-signé, appairage par code à 6 chiffres, `WORLD_STATE`, `PLAYER_STATE`, `PING/PONG`. Aucune carte ni inventaire encore.
-- **Android** `android/` : projet Kotlin + Compose, écran connexion (Wi-Fi / USB), épinglage + appairage, tableau de bord minimal (coordonnées, vie/faim/XP, biome/heure, RTT).
+- **Mod** `pc-mod/` : squelette Fabric 26.4.1 (Loom 1.19, Gradle 9.8.0, Java 25), config, `/mineside`, serveur TCP + TLS avec certificat auto-signé, appairage par code à 6 chiffres, `WORLD_STATE`, `PLAYER_STATE`, `INVENTORY_FULL`/`INVENTORY_SLOT`, `PING/PONG`.
+- **Android** `android/` : projet Kotlin + Compose (`minSdk 33`), écran connexion (Wi-Fi / USB), épinglage + appairage, tableau de bord (coordonnées, vie/faim/armure/XP, effets, biome/heure, RTT), écran inventaire (grille 9×4 + armure + main secondaire, recherche, durabilité).
 - **Outils** : `tools/usb-connect.ps1` (`adb reverse`), scripts de build.
 - **Critères d'acceptation** :
-  - le téléphone affiche position, santé, faim, XP, biome et heure à ≤ 10 Hz de rafraîchissement, avec < 2 s de latence de bout en bout ;
+  - le téléphone affiche position, santé, faim, armure, XP, effets, biome et heure à ≤ 10 Hz de rafraîchissement, avec < 2 s de latence de bout en bout ;
+  - inventaire correct (41 slots, deltas, changement de monde/dimension), recherche et durabilité fonctionnelles ;
   - connexion Wi-Fi et connexion USB fonctionnelles sur le téléphone cible ;
   - appairage : un téléphone non appairé est refusé, la révocation coupe l'accès ;
   - CPU du mod mesuré : ≤ 1 ms/tick moyen sur le thread client (cible), 0 allocation de chunk ;
-  - APK debug installé par `adb install`, jar dans le dossier `mods` de l'instance Fabric.
+  - APK debug installé par `adb install`, jar dans le dossier `mods` de l'instance SKLauncher Fabric.
 
-## P2 — Carte, waypoints, inventaire
-- **Mod** : `ChunkExtractor` (palette + 256 colonnes), `MAP_CHUNK`/`CHUNK_UNLOAD`, `INVENTORY_FULL`/`INVENTORY_SLOT`, abonnements, budget et backpressure.
-- **Android** : rendu de carte (Canvas + bitmaps par chunk, zoom/pan, marqueur joueur), stockage Room par monde/dimension, waypoints et marqueurs de mort, écran inventaire (grille, recherche, durabilité), vue « monde ».
+## P2 — Carte, waypoints, monde
+- **Mod** : `ChunkExtractor` (palette + 256 colonnes), `MAP_CHUNK`/`CHUNK_UNLOAD`, abonnements, budget et backpressure.
+- **Android** : rendu de carte (Canvas + bitmaps par chunk, zoom/pan, marqueur joueur), stockage Room par monde/dimension, waypoints et marqueurs de mort, vue monde (biome, heure, météo, difficulté, graine si disponible).
 - **Critères** :
   - carte explorée persistante après redémarrage de l'app et reconnexion ;
   - chunk jamais renvoyé sans modification ; déplacement fluide sur 500+ chunks stockés ;
   - extraction ≤ 1 chunk / 100 ms, pas de saccade perceptible dans Minecraft (mesure frametime avant/après) ;
-  - inventaire correct (41 slots, deltas, changement de monde) ;
   - Wi-Fi : débit carte mesuré et documenté.
 
 ## P3 — Statistiques, recherche de minerais, outils
-- **Mod** : `GAME_EVENT` (blocs, morts, kills, dégâts, advancements), flags « minerai » dans les palettes, `/craftside stats` (octets, chunks, temps passé).
+- **Mod** : `GAME_EVENT` (blocs, morts, kills, dégâts, advancements), flags « minerai » dans les palettes, `/mineside stats` (octets, chunks, temps passé).
 - **Android** :
   - statistiques de session (distance parcourue, blocs minés/posés, morts, kills, temps de jeu, XP/h) ; historique par session ;
   - index des minerais dans les chunks reçus + recherche du plus proche (filtres, distance, coordonnées) ;

@@ -1,12 +1,12 @@
-# Architecture — CraftSide
+# Architecture — MineSide
 
 ## Vue d'ensemble
 
 ```
 ┌──────────────────────── PC Windows ────────────────────────┐        ┌──────────── Android ────────────┐
-│ Minecraft Java 26.4.1 (Fabric, Java 25)                    │        │ App CraftSide (Kotlin)           │
+│ Minecraft Java 26.4.1 (Fabric, Java 25)                    │        │ App MineSide (Kotlin)           │
 │ ┌───────────────────────────────────────────────────────┐  │  TLS   │ ┌──────────────────────────────┐ │
-│ │ Mod CraftSide (client only, jar mince)                │  │ 1.3    │ │ Transport (TCP + pin)        │ │
+│ │ Mod MineSide (client only, jar mince)                │  │ 1.3    │ │ Transport (TCP + pin)        │ │
 │ │  StateSampler ─ InventoryTracker ─ EventTracker       │◄─┼────────┼►│ Codec binaire v1             │ │
 │ │  ChunkExtractor (thread unique, budget borné)         │  │ Wi-Fi  │ │ Room/SQLite (carte, index,   │ │
 │ │  LocalServer (TCP 27431) + config + commandes        │  │ ou USB │ │   waypoints, stats)          │ │
@@ -44,17 +44,17 @@ Le PC **pousse** un flux d'état compact ; le téléphone **stocke, calcule et a
   - `EventTracker` : événements utiles aux stats (bloc cassé/posé, mort, entité tuée, dégâts, advancement, chat désactivé par défaut).
   - `ChunkExtractor` : pour chaque chunk demandé (rayon autour du joueur, seulement si la carte est active), copie minimale des colonnes 16×16 : hauteur du bloc le plus haut non-air, bloc du dessus, biome, palette locale (id de bloc + couleur carte + drapeaux). Compression Deflate niveau 1. Jamais deux fois le même chunk sans modification.
   - `LocalServer` : socket TCP dans TLS 1.3, port `27431` (configurable), authentification par appareil, envoi priorisé (état > événements > carte), backpressure.
-  - `CraftSideCommand` : `/craftside` (statut, port, appairage, appareils, stats de perf, rechargement config).
+  - `MineSideCommand` : `/mineside` (statut, port, appairage, appareils, stats de perf, rechargement config).
 - **Budgets à respecter et à mesurer** (objectifs, pas des promesses) :
   - Thread client : ≤ 1 ms de CPU par tick en moyenne pour le mod, aucune allocation évitable dans les chemins chauds.
   - Thread worker unique ; file de chunks bornée (ex. 64) ; au plus 1 chunk converti par 100 ms ; si le téléphone n'absorbe pas, on jette les mises à jour carte (l'état n'est jamais bloqué).
   - Mémoire : < 15 Mo de tas supplémentaire en régime établi, zéro tampon non borné, zéro rendu.
   - Réseau : état ≤ 10 Hz et < 1 Ko/s en mouvement ; carte à la demande (~1–2 Ko par chunk compressé).
-- **Configuration** : `config/craftside.json` (actif, port, rayon carte, débit d'état, chat autorisé, appareils connus hachés). Créée au premier lancement.
+- **Configuration** : `config/mineside.json` (actif, port, rayon carte, débit d'état, chat autorisé, appareils connus hachés). Créée au premier lancement.
 
 ## App Android
 
-- **Stack** : Kotlin, Jetpack Compose (Material 3), coroutines, Room/SQLite. `minSdk` à fixer selon le téléphone (cible Android 13+ ; rétrocompatibilité TLS 1.2 si besoin).
+- **Stack** : Kotlin, Jetpack Compose (Material 3), coroutines, Room/SQLite. `minSdk 33` (Android 13+) → TLS 1.3 natif, pas de repli TLS 1.2 à gérer.
 - **Écrans** :
   - Connexion : Wi-Fi (IP + port, découverte LAN optionnelle) / USB (bouton « Connecter en USB » → `127.0.0.1:27431`), appairage par code, état de connexion, RTT.
   - Tableau de bord : grille de tuiles réordonnables et activables — Carte, Coordonnées, Joueur (vie/faim/armure/XP/effets), Monde (biome/heure/météo), Inventaire, Statistiques, Outils, Alertes.
@@ -72,8 +72,8 @@ Le PC **pousse** un flux d'état compact ; le téléphone **stocke, calcule et a
 
 - **Wi-Fi** : téléphone → `IP_LAN_DU_PC:27431`. Le mod écoute sur `0.0.0.0` (configurable). Découverte LAN optionnelle par UDP broadcast (port `27432`) ; saisie manuelle ou QR à la place.
 - **USB** : `adb reverse tcp:27431 tcp:27431` exécuté sur le PC (débogage USB activé, aucune root) ; l'app se connecte à `127.0.0.1:27431`. Script `tools/usb-connect.ps1` (ou helper) pour lancer `adb reverse` et vérifier.
-- **Chiffrement** : TLS 1.3, certificat ECDSA P-256 auto-signé généré au premier lancement du mod et stocké dans `config/craftside/` ; épinglage SPKI côté téléphone. Aucun trafic en clair, même sur Wi-Fi public.
-- **Appairage** : `/craftside pair` ouvre une fenêtre de 2 min et affiche un code à 6 chiffres dans le chat. L'app se connecte, l'utilisateur vérifie que l'empreinte du certificat correspond au code, puis envoie le code ; le PC vérifie et délivre un jeton d'appareil (aléatoire 256 bits, stocké haché côté PC). Les connexions suivantes s'authentifient par jeton dans TLS. `/craftside devices` liste et révoque.
+- **Chiffrement** : TLS 1.3, certificat ECDSA P-256 auto-signé généré au premier lancement du mod et stocké dans `config/mineside/` ; épinglage SPKI côté téléphone. Aucun trafic en clair, même sur Wi-Fi public.
+- **Appairage** : `/mineside pair` ouvre une fenêtre de 2 min et affiche un code à 6 chiffres dans le chat. L'app se connecte, l'utilisateur vérifie que l'empreinte du certificat correspond au code, puis envoie le code ; le PC vérifie et délivre un jeton d'appareil (aléatoire 256 bits, stocké haché côté PC). Les connexions suivantes s'authentifient par jeton dans TLS. `/mineside devices` liste et révoque.
 - **Données** : tout reste sur le PC et le téléphone. Aucune télémétrie, aucun appel sortant.
 
 ## Contraintes de la machine de dev
@@ -86,9 +86,10 @@ Le PC **pousse** un flux d'état compact ; le téléphone **stocke, calcule et a
 
 | Risque | Parade |
 |---|---|
-| Coût d'extraction des chunks côté PC | Budget strict, worker unique, mesures via `/craftside stats`, extraction limitée au rayon utile et seulement si la carte est visible |
+| Coût d'extraction des chunks côté PC | Budget strict, worker unique, mesures via `/mineside stats`, extraction limitée au rayon utile et seulement si la carte est visible |
 | API Minecraft 26.4.1 mouvante | Lire les sources générées (`genSources`) avant d'écrire ; isoler les accès jeu dans quelques classes |
-| Téléphone ancien (TLS/X25519/Compose) | `minSdk` adapté, TLS 1.2 accepté si épinglé, UI Compose standard |
+| Android 13+ imposé | `minSdk 33` : TLS 1.3 et Compose natifs, rien à rétroporter |
+| SKLauncher (lanceur tiers) | Utiliser le site officiel, vérifier le fichier, installer Java 25 et l'instance Fabric 26.4.1 ; le mod reste un jar Fabric standard déposé dans `mods/` |
 | USB sans adb | Documenter l'activation du débogage USB ; Wi-Fi reste le mode par défaut |
 | 20 Go libres | Pas d'émulateur ni d'IDE lourd ; SDK minimal (platform-tools, build-tools, une plateforme) |
 | Sur-ingénierie du protocole | Protocole v1 minimal (état, inventaire, carte, événements), versionné, messages inconnus ignorés |
