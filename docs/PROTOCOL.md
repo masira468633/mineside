@@ -1,0 +1,134 @@
+# Protocole CraftSide v1 (brouillon)
+
+Statut : **brouillon de conception** (2026-12-20), à geler au début de P1. Toute implémentation doit produire des vecteurs de test golden partagés.
+
+## 1. Transport et découverte
+
+- **TCP** sur le port `27431` (configurable côté mod), flux unique, messages framing binaire ci-dessous.
+- **TLS 1.3** obligatoire avant tout message applicatif (TLS 1.2 accepté uniquement si le téléphone ne supporte pas 1.3, avec suites AEAD uniquement).
+- **Certificat serveur** : ECDSA P-256 auto-signé, généré au premier lancement du mod, clé privée + certificat dans `config/craftside/identity` (permissions utilisateur). Le téléphone épingle le hash SHA-256 de la clé publique SPKI (SubjectPublicKeyInfo).
+- **Code d'appairage** : `code = (3 premiers octets de SHA-256(SPKI)) mod 1 000 000`, formaté en 6 chiffres avec zéros initiaux. Affiché par le PC et recalculé par le téléphone depuis le certificat reçu : si les deux codes diffèrent, l'utilisateur refuse (protection anti-MITM à l'appairage).
+- **Découverte Wi-Fi (optionnelle)** : le téléphone diffuse en UDP broadcast sur `27432` le datagramme ASCII `CRAFTSIDE?1`; le PC répond en unicast `CRAFTSIDE!1 <nom> <port>`. Aucune donnée sensible. Repli : IP saisie à la main.
+- **USB** : `adb reverse tcp:27431 tcp:27431` côté PC ; le téléphone se connecte à `127.0.0.1:27431` (même protocole, TLS compris).
+
+## 2. Trame
+
+Tous les entiers sont en **gros-boutiste** (network order).
+
+```
+ 0        1        2        3        4        5        6        7
++--------+--------+--------+--------+--------+--------+--------+--------+
+|  'C'   |  'S'   |  ver   |  type  | flags  | rsvd=0 |                                               |
++--------+--------+--------+--------+--------+--------+        seq (u32)                              |
+|                              seq (u32, suite)                        |                               |
++--------+--------+--------+--------+--------+--------+--------+--------+
+|                             length (u32)                              |
++--------+--------+--------+--------+--------+--------+--------+--------+
+|                             payload (length octets)                   |
++-----------------------------------------------------------------------+
+```
+
+En-tête = **14 octets** : magic `43 53`, `ver=0x01`, `type`, `flags`, `rsvd`, `seq` (u32), `length` (u32).
+- `seq` : numéro de trame croissant par sens, commence à 0 après le handshake ; sert au diagnostic et à la détection de perte (TCP : pas de perte, mais permet de repérer un bug).
+- `length` : ≤ 1 048 576 octets. Au-delà : erreur `FRAME_TOO_LARGE` et fermeture.
+- `flags` : `0x01` = payload compressé zlib (Deflate, niveau 1) ; `0x02` = réservé (fragment, non utilisé en v1) ; autres bits réservés à 0.
+- Un message inconnu (type non géré) est **ignoré** sans fermer la session (compatibilité ascendante).
+- Encodage du payload : primitives séquentielles —
+  - `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `f32`, `f64` : tailles fixes, big-endian ;
+  - `varint` : LEB128 non signé (7 bits par octet, bit de continuation) ;
+  - `string` : `u16` longueur en octets UTF-8 + octets (≤ 65 535) ;
+  - `bytes` : `u32` longueur + octets ;
+  - `list<T>` : `varint` nombre d'éléments + éléments ;
+  - `bool` : `u8` 0/1.
+
+## 3. Session et appairage
+
+États : `CONNECTING → TLS → HELLO → (PAIR | AUTH) → READY → BYE`.
+
+1. **TLS** : le téléphone vérifie l'épinglage SPKI s'il existe ; sinon mode appairage (certificat accepté temporairement pour calculer le code).
+2. **C→S `HELLO`** (`0x01`) : `u8 protoMax`, `string appVersion`, `string deviceId` (UUID aléatoire stable de l'app), `string deviceName`, `u8 authMode` (`0` = nouveau terminal, `1` = jeton existant).
+3. **S→C `HELLO_ACK`** (`0x02`) : `u8 proto`, `string modVersion`, `string serverName`, `string pairingHint` (`code` 6 chiffres si appairage ouvert, sinon vide), `u8 capabilities` (bits : carte, inventaire, événements, chat).
+4. **Appairage** (authMode 0) — le PC doit avoir `/craftside pair` actif (fenêtre 120 s) :
+   - **C→S `PAIR`** (`0x03`) : `string code` (6 chiffres), `string deviceName`.
+   - Le PC vérifie : fenêtre ouverte, code correct, pas de doublon `deviceId`. Il génère un jeton `token` (32 octets aléatoires), stocke `SHA-256(deviceId || token)` dans `devices.json`, répond :
+   - **S→C `PAIR_OK`** (`0x04`) : `bytes token(32)`, `string deviceId`, `string worldHint`.
+   - En cas d'échec : `ERROR` (`0x05`) code `PAIR_DENIED` / `PAIR_EXPIRED` / `PAIR_BAD_CODE`, puis fermeture.
+5. **Authentification** (authMode 1) :
+   - **C→S `AUTH`** (`0x06`) : `string deviceId`, `bytes token(32)`.
+   - **S→C `AUTH_OK`** (`0x07`) : `u8 proto`, `string modVersion`, ou `ERROR` code `AUTH_FAILED` puis fermeture.
+6. **READY** : le PC envoie `WORLD_STATE` puis `PLAYER_STATE` et `INVENTORY_FULL` ; le téléphone envoie ses abonnements (`SET_SUBSCRIPTIONS`).
+7. **`PING`** (`0x08`) / **`PONG`** (`0x09`) : `u64 timestampMs` ; le téléphone calcule le RTT (affiché, diagnostic).
+8. **`BYE`** (`0x0A`) : `string reason` ; fermeture propre.
+9. **`ERROR`** (`0x05`) : `u16 code`, `string message`.
+
+Codes d'erreur : `1 PROTOCOL_UNSUPPORTED`, `2 AUTH_FAILED`, `3 PAIR_DENIED`, `4 PAIR_EXPIRED`, `5 PAIR_BAD_CODE`, `6 FRAME_TOO_LARGE`, `7 RATE_LIMITED`, `8 INTERNAL`, `9 NOT_READY`.
+
+## 4. Messages de données (PC → téléphone)
+
+### 4.1 `WORLD_STATE` — `0x10`
+Envoyé à la connexion, au changement de monde/dimension et 1 Hz si changement (heartbeat 5 s).
+`string worldKey` (hash stable : monde solo ou adresse serveur + dimension), `string worldName`, `string serverAddress` (vide en solo), `string dimension`, `i64 dayTime`, `i64 gameTime`, `string biome`, `u8 flags` (bit0 pluie, bit1 orage, bit2 plein jour), `u8 difficulty`, `i32 seaLevel`.
+
+### 4.2 `PLAYER_STATE` — `0x11`
+Envoyé sur changement, max 10 Hz, heartbeat 1 Hz.
+`u32 flags` (bit0 sprint, 1 sneak, 2 flying, 3 onGround, 4 inWater, 5 creative, 6 spectateur, 7 invulnérable), `f64 x`, `f64 y`, `f64 z`, `f32 yaw`, `f32 pitch`, `f32 health`, `f32 maxHealth`, `f32 absorption`, `u8 food`, `f32 saturation`, `u8 armor`, `varint xpLevel`, `f32 xpProgress`, `u16 air`, `list<Effect>` où `Effect = { string id, u8 amplifier, i32 durationTicks }`.
+
+### 4.3 `INVENTORY_FULL` — `0x12`
+`varint syncId` (incrémenté à chaque envoi complet), `list<Slot>`.
+`Slot = { u8 index, string itemId (vide = vide), u8 count, i16 damage (0 si aucun), i16 maxDamage (0 si aucun), u16 flags (bit0 enchanté, bit1 objet custom), string customName (vide si aucun) }`.
+Index : `0..8` hotbar, `9..35` inventaire, `36..39` armure (pieds→tête), `40` main secondaire. Longueur fixe 41 entrées (slots vides inclus).
+
+### 4.4 `INVENTORY_SLOT` — `0x13`
+`varint syncId`, `u8 index`, puis mêmes champs que `Slot` (sans l'index). Appliqué seulement si `syncId` correspond au dernier `INVENTORY_FULL`.
+
+### 4.5 `MAP_CHUNK` — `0x14`
+Le payload est compressé (`flags & 0x01`) au-delà de 64 octets.
+`string dimension`, `i32 chunkX`, `i32 chunkZ`, `u8 kind` (`0` = surface), `varint paletteLen`, `list<PaletteEntry>`, `varint biomePaletteLen`, `list<BiomeEntry>`, `256 × Column`.
+- `PaletteEntry = { string blockId, u8 r, u8 g, u8 b, u8 kindFlags }` — `blockId` ex. `minecraft:diamond_ore` ; couleur carte RVB ; `kindFlags` : bit0 minerai, bit1 liquide, bit2 végétation, bit3 tronc/bûche, bit4 neige/glace, bit5 autre intéressant (à préciser).
+- `BiomeEntry = { string id, u8 r, u8 g, u8 b }` — couleur de teinte herbe/feuillage.
+- `Column = { i16 topY, u16 paletteIndex, u8 biomeIndex, u8 colFlags }` — ordre `z * 16 + x` ; `topY` = Y du bloc le plus haut non-air (liquides inclus) ; `paletteIndex` = bloc de cette colonne ; `colFlags` : bit0 colonne vide (vide/au-delà du monde), bit1 sous l'eau, bit2 en grotte/plafonné.
+- Sémantique : un chunk n'est envoyé que s'il est chargé côté client et dans le rayon demandé ; jamais deux fois sans modification ; le téléphone remplace la ligne `(worldKey, dimension, chunkX, chunkZ)` et met à jour son index de minerais.
+
+### 4.6 `CHUNK_UNLOAD` — `0x15`
+`string dimension`, `i32 chunkX`, `i32 chunkZ` — le PC n'a plus ce chunk en rayon ; le téléphone **conserve** les données en base (carte explorée) et les retire seulement de la mémoire de rendu.
+
+### 4.7 `GAME_EVENT` — `0x16`
+`u8 eventType`, `i64 clientTimeMs`, puis selon le type :
+- `1 BLOCK_BROKEN` : `f64 x, f64 y, f64 z, string blockId` ;
+- `2 BLOCK_PLACED` : idem ;
+- `3 PLAYER_DEATH` : `f64 x, f64 y, f64 z, string message` ;
+- `4 ENTITY_KILLED` : `string entityId, f64 x, f64 y, f64 z` ;
+- `5 PLAYER_HURT` : `f32 amount, string source` ;
+- `6 ADVANCEMENT` : `string advancementId` ;
+- `7 CHAT` (uniquement si activé dans la config PC) : `string text` ;
+- `8 ITEM_CRAFTED` (optionnel P3) : `string itemId, varint count` ;
+- `9 SESSION_START` / `10 SESSION_END` : `string worldKey`.
+Les événements sont best-effort et peuvent être agrégés (ex. compteurs) ; le téléphone doit tolérer leur perte sans casser ses stats (recalcul sur `INVENTORY_FULL`/`PLAYER_STATE` quand possible).
+
+## 5. Messages téléphone → PC
+
+### 5.1 `SET_SUBSCRIPTIONS` — `0x20`
+`u8 mapEnabled`, `u8 mapRadiusChunks` (0 = désactivé, max 32), `u16 stateRateHz` (1–10), `u8 eventsEnabled`, `u8 inventoryEnabled`. Remplace les abonnements précédents.
+
+### 5.2 `REQUEST_SYNC` — `0x21`
+`u8 flags` : bit0 monde, bit1 joueur, bit2 inventaire, bit3 carte (re-envoi forcé du rayon), bit4 événements récents. Le PC répond par les messages correspondants (respecte la backpressure).
+
+### 5.3 `SET_OPTIONS` — `0x22` (plus tard)
+Options de confort côté PC (ex. afficher un HUD « téléphone connecté »), `key/value` string. Ignoré si inconnu.
+
+### 5.4 `SEND_CHAT` — `0x23` (désactivé par défaut, P4)
+`string text` (≤ 256 caractères). Le PC ne l'accepte que si `allowRemoteChat=true` dans la config et que l'appareil est marqué autorisé ; sinon `ERROR RATE_LIMITED`/ignoré. Aucune commande n'est exécutée.
+
+## 6. Débits et priorités
+
+- Ordre de service sur le PC : `PONG`/contrôle > `ERROR` > état joueur/monde > événements > carte.
+- État joueur : max 10 Hz sur changement, heartbeat 1 Hz. Monde : heartbeat 5 s. Inventaire : full à la connexion + deltas.
+- Carte : max 1 chunk / 100 ms ; file bornée (64) ; les chunks les plus proches du joueur passent en premier ; `CHUNK_UNLOAD` ne bloque jamais.
+- Backpressure : si la socket n'écrit pas assez vite (file sortante > 256 Ko), on abandonne les `MAP_CHUNK` les plus anciens (le téléphone redemandera via `REQUEST_SYNC`) ; jamais de perte silencieuse d'état/inventaire.
+- Limite d'entrée téléphone → PC : 128 Ko/s et 64 messages/s ; au-delà `ERROR RATE_LIMITED`.
+
+## 7. Évolution et tests
+
+- `ver` majeure dans l'en-tête ; ajout de champs en fin de payload autorisé dans une même majeure (le récepteur ignore le reliquat), suppression/changement de sens = nouvelle majeure.
+- Vecteurs golden : fichiers binaires hexadécimaux pour chaque type de message, testés côté Java et côté Kotlin (round-trip + décodage de référence).
+- Tests d'intégration : serveur de test en Java pur (sans Minecraft) ↔ client Kotlin JVM ; puis test réel PC↔téléphone en Wi-Fi et en USB.

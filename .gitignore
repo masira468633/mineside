@@ -1,0 +1,34 @@
+# Builds
+**/build/
+**/.gradle/
+**/out/
+**/bin/
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+*.apk
+*.aab
+*.dex
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+
+# Local / secrets / runtime
+*.log
+*.keystore
+*.p12
+*.pfx
+local.properties
+run/
+config/
+identity
+devices.json
+
+# OS
+Thumbs.db
+.DS_Store

@@ -1,0 +1,54 @@
+# Feuille de route — CraftSide
+
+Chaque phase se termine par un livrable testable sur le PC et le téléphone réels.
+
+## P0 — Cadrage et squelette (fait le 2026-12-20)
+- [x] Dossier `craftside/`, README, architecture, protocole v1 brouillon, roadmap, dépôt Git local.
+- [ ] Réponses au cadrage : téléphone/Android, priorité Wi-Fi/USB, chargeur de mods, première priorité, nom.
+- [ ] Repérer/lancer Minecraft 26.4.1 + installer JDK 25 et Android SDK (hors phase de code).
+
+## P1 — Prototype de liaison locale (MVP technique)
+Objectif : voir les coordonnées et l'état du joueur sur le téléphone, en Wi-Fi **et** en USB.
+
+- **Mod** `pc-mod/` : squelette Fabric 26.4.1 (Loom 1.19, Gradle 9.8.0, Java 25), config, `/craftside`, serveur TCP + TLS avec certificat auto-signé, appairage par code à 6 chiffres, `WORLD_STATE`, `PLAYER_STATE`, `PING/PONG`. Aucune carte ni inventaire encore.
+- **Android** `android/` : projet Kotlin + Compose, écran connexion (Wi-Fi / USB), épinglage + appairage, tableau de bord minimal (coordonnées, vie/faim/XP, biome/heure, RTT).
+- **Outils** : `tools/usb-connect.ps1` (`adb reverse`), scripts de build.
+- **Critères d'acceptation** :
+  - le téléphone affiche position, santé, faim, XP, biome et heure à ≤ 10 Hz de rafraîchissement, avec < 2 s de latence de bout en bout ;
+  - connexion Wi-Fi et connexion USB fonctionnelles sur le téléphone cible ;
+  - appairage : un téléphone non appairé est refusé, la révocation coupe l'accès ;
+  - CPU du mod mesuré : ≤ 1 ms/tick moyen sur le thread client (cible), 0 allocation de chunk ;
+  - APK debug installé par `adb install`, jar dans le dossier `mods` de l'instance Fabric.
+
+## P2 — Carte, waypoints, inventaire
+- **Mod** : `ChunkExtractor` (palette + 256 colonnes), `MAP_CHUNK`/`CHUNK_UNLOAD`, `INVENTORY_FULL`/`INVENTORY_SLOT`, abonnements, budget et backpressure.
+- **Android** : rendu de carte (Canvas + bitmaps par chunk, zoom/pan, marqueur joueur), stockage Room par monde/dimension, waypoints et marqueurs de mort, écran inventaire (grille, recherche, durabilité), vue « monde ».
+- **Critères** :
+  - carte explorée persistante après redémarrage de l'app et reconnexion ;
+  - chunk jamais renvoyé sans modification ; déplacement fluide sur 500+ chunks stockés ;
+  - extraction ≤ 1 chunk / 100 ms, pas de saccade perceptible dans Minecraft (mesure frametime avant/après) ;
+  - inventaire correct (41 slots, deltas, changement de monde) ;
+  - Wi-Fi : débit carte mesuré et documenté.
+
+## P3 — Statistiques, recherche de minerais, outils
+- **Mod** : `GAME_EVENT` (blocs, morts, kills, dégâts, advancements), flags « minerai » dans les palettes, `/craftside stats` (octets, chunks, temps passé).
+- **Android** :
+  - statistiques de session (distance parcourue, blocs minés/posés, morts, kills, temps de jeu, XP/h) ; historique par session ;
+  - index des minerais dans les chunks reçus + recherche du plus proche (filtres, distance, coordonnées) ;
+  - calculateurs et aide-mémoire embarqués : Nether ↔ Overworld, enchantement, craft, aliments, durabilité ;
+  - alertes locales (faim basse, durabilité faible, mort, waypoint proche).
+- **Critères** : stats exactes sur un scénario scripté (session de test), recherche de minerai instantanée (< 50 ms sur 1 000 chunks), aucune donnée envoyée hors PC↔téléphone.
+
+## P4 — Personnalisation, polish, publication
+- Tuiles réordonnables/activables, thèmes, tailles, mode paysage, multi-appareils, i18n FR/EN.
+- Réglages du mod en jeu (écran de config ou fichier + commande), statut HUD discret optionnel, journal de diagnostic.
+- Audit perf PC + téléphone (CPU, RAM, batterie), tests de robustesse (déconnexions, changement de dimension, redémarrage du jeu, plusieurs mondes).
+- Documentation utilisateur (installation Fabric, APK, Wi-Fi, USB), licence MIT, dépôt GitHub public, release jar + APK.
+
+## Plus tard (hors v1)
+- Mode grotte / couches verticales de la carte (volumes de sections, plus coûteux).
+- Navigateur de recettes côté téléphone (type JEI déporté) à partir des données du client.
+- Inventaire des conteneurs ouverts (coffres, shulkers) avec consentement.
+- API de plugins/tuiles pour la communauté.
+- Support d'autres chargeurs (NeoForge/Forge) si un besoin réel apparaît.
+- Écran de configuration graphique côté mod (Mod Menu / Cloth Config ou écran maison).
