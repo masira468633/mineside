@@ -10,9 +10,9 @@ Chaque phase se termine par un livrable testable sur le PC et le téléphone ré
 ## P1 — Prototype de liaison locale + tableau de bord + inventaire
 Objectif : voir l'état du joueur et l'inventaire sur le téléphone, en Wi-Fi **et** en USB.
 
-- **Mod** `pc-mod/` : squelette Fabric 26.4.1 (Loom 1.19, Gradle 9.8.0, Java 25), config, `/mineside`, serveur TCP + TLS avec certificat auto-signé, appairage par code à 6 chiffres, `WORLD_STATE`, `PLAYER_STATE`, `INVENTORY_FULL`/`INVENTORY_SLOT`, `PING/PONG`.
-- **Android** `android/` : projet Kotlin + Compose (`minSdk 33`), écran connexion (Wi-Fi / USB), épinglage + appairage, tableau de bord (coordonnées, vie/faim/armure/XP, effets, biome/heure, RTT), écran inventaire (grille 9×4 + armure + main secondaire, recherche, durabilité).
-- **Outils** : `tools/usb-connect.ps1` (`adb reverse`), scripts de build.
+- **Mod** `pc-mod/` : Fabric 26.4.1 (Loom 1.20-SNAPSHOT, Gradle 9.9.4, Java 25, sans Yarn), config, `/mineside pair|status|devices|revoke|stats`, serveur TCP + TLS 1.3 avec certificat auto-signé, appairage par code à 6 chiffres, `WORLD_STATE`, `PLAYER_STATE`, `INVENTORY_FULL`/`INVENTORY_SLOT`, `PING/PONG` — **écrit, tests + jar verts**.
+- **Android** `android/` : projet Kotlin + Compose (`minSdk 33`, AGP 9.0.1, Kotlin 2.3.20), écran connexion (Wi-Fi / USB), épinglage + appairage, tableau de bord (coordonnées, vie/faim/armure/XP, effets, biome/heure, RTT), écran inventaire (grille hotbar/inventaire + armure + main secondaire, durabilité, détail) — **écrit, 8 tests + APK debug verts**.
+- **Outils** : `tools/usb-connect.ps1` (`adb reverse`) — **fait** ; scripts de build à ajouter.
 - **Critères d'acceptation** :
   - le téléphone affiche position, santé, faim, armure, XP, effets, biome et heure à ≤ 10 Hz de rafraîchissement, avec < 2 s de latence de bout en bout ;
   - inventaire correct (41 slots, deltas, changement de monde/dimension), recherche et durabilité fonctionnelles ;

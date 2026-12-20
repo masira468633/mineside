@@ -1,0 +1,28 @@
+{
+	"schemaVersion": 1,
+	"id": "mineside",
+	"version": "${version}",
+	"name": "MineSide",
+	"description": "Pont local entre Minecraft Java et l'application Android MineSide : écran secondaire, état du joueur, inventaire et carte.",
+	"authors": [
+		"masira"
+	],
+	"contact": {
+		"homepage": "https://github.com/masira468633",
+		"sources": "https://github.com/masira468633/mineside"
+	},
+	"license": "MIT",
+	"icon": "assets/mineside/icon.png",
+	"environment": "client",
+	"entrypoints": {
+		"client": [
+			"com.masira.mineside.client.MineSideClient"
+		]
+	},
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.4.1",
+		"java": ">=25",
+		"fabric-api": ">=0.170.0"
+	}
+}

@@ -11,12 +11,18 @@
 
 ## État
 
-**Cadrage validé** (2026-12-20) — docs et squelette prêts, aucun code encore. Décisions verrouillées :
+**P1 — code écrit, builds verts** (2026-12-20). Décisions verrouillées :
 - téléphone **Android 13+** → `minSdk 33`, TLS 1.3 et Compose sans rétrocompatibilité ;
 - **Wi-Fi et USB dès P1** ;
 - **Fabric** (Loader 0.20.1) ;
 - premier MVP : **tableau de bord + inventaire**, puis carte/waypoints (P2) ;
 - Minecraft installé via **SKLauncher** (à installer avec Java 25, puis instance Fabric 26.4.1).
+
+Où en est le code :
+- `pc-mod/` : mod Fabric client-only (Java 25) — protocole v1 + tests, serveur TLS 1.3 (`LocalServer`), identité/certificat auto-signé (`Identity`), config `config/mineside/config.json`, collecteur d'état monde/joueur/inventaire (`GameCollector`), commandes `/mineside pair|status|devices|revoke|stats`. Build : `gradlew test build` avec JDK 25 (Loom 1.20-SNAPSHOT, Gradle 9.9.4). Jar : `pc-mod/build/libs/mineside-0.1.0.jar`.
+- `android/` : app Kotlin + Compose — protocole + tests, TLS 1.3 épinglé SPKI + appairage, connexion Wi-Fi/USB, tableau de bord (santé, faim, armure, XP, respiration, effets, monde, RTT) et inventaire (41 slots, durabilité, enchantements, détail). Build : `gradlew :app:testDebugUnitTest :app:assembleDebug` avec JDK 21 et `ANDROID_HOME`. APK : `android/app/build/outputs/apk/debug/app-debug.apk`.
+- `tools/usb-connect.ps1` : `adb reverse tcp:27431 tcp:27431`.
+- Reste à faire pour valider P1 sur matériel réel : installer Minecraft 26.4.1 + Fabric dans SKLauncher (compte à connecter), y déposer le jar, installer l'APK par `adb install`, tester Wi-Fi et USB.
 
 ## Cibles techniques
 
@@ -24,7 +30,7 @@
 |---|---|
 | Minecraft | Java Edition **26.4.1** (protocole 779, sorti le 17/12/2026) |
 | Runtime Minecraft | **Java 25** obligatoire |
-| Mod loader | **Fabric** Loader `0.20.1`, Fabric API `0.170.0+26.4.1` (Loom `1.19`, Gradle `9.8.0`) |
+| Mod loader | **Fabric** Loader `0.20.1`, Fabric API `0.170.0+26.4.1` (Loom `1.20-SNAPSHOT`, Gradle wrapper `9.9.4`) |
 | PC | Mod client uniquement, `src/client` (aucun mod côté serveur requis) |
 | Android | Kotlin natif, Jetpack Compose, `minSdk 33` (Android 13+), cible Android 16/17 |
 | Transport | TCP `27431` dans TLS 1.3, certificat auto-signé épinglé ; Wi-Fi direct ou USB via `adb reverse` |
@@ -32,18 +38,18 @@
 | Build Android | JDK 21 (présent) + Android SDK ligne de commande + Gradle wrapper, sans Android Studio |
 | Lanceur Minecraft | SKLauncher (à installer) + instance Fabric 26.4.1 + Java 25 |
 
-## Arborescence prévue
+## Arborescence
 
 ```
 mineside/
 ├── README.md
 ├── docs/
 │   ├── ARCHITECTURE.md   # composants, répartition PC/téléphone, perfs, sécurité
-│   ├── PROTOCOL.md       # protocole binaire MineSide v1 (brouillon)
+│   ├── PROTOCOL.md       # protocole binaire MineSide v1
 │   └── ROADMAP.md        # jalons P0→P4 et critères d'acceptation
-├── pc-mod/               # mod Fabric (Java 25) — à créer en P1
-├── android/              # app Android (Kotlin) — à créer en P1
-└── tools/                # scripts dev/USB (adb reverse, build, install) — à créer en P1
+├── pc-mod/               # mod Fabric client-only (Java 25)
+├── android/              # app Android (Kotlin + Compose)
+└── tools/                # scripts dev/USB (adb reverse, build, install)
 ```
 
 ## Ce que le projet fait

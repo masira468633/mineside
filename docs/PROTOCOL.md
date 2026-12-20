@@ -47,11 +47,11 @@ En-tête = **14 octets** : magic `43 53`, `ver=0x01`, `type`, `flags`, `rsvd`, `
 
 1. **TLS** : le téléphone vérifie l'épinglage SPKI s'il existe ; sinon mode appairage (certificat accepté temporairement pour calculer le code).
 2. **C→S `HELLO`** (`0x01`) : `u8 protoMax`, `string appVersion`, `string deviceId` (UUID aléatoire stable de l'app), `string deviceName`, `u8 authMode` (`0` = nouveau terminal, `1` = jeton existant).
-3. **S→C `HELLO_ACK`** (`0x02`) : `u8 proto`, `string modVersion`, `string serverName`, `string pairingHint` (`code` 6 chiffres si appairage ouvert, sinon vide), `u8 capabilities` (bits : carte, inventaire, événements, chat).
+3. **S→C `HELLO_ACK`** (`0x02`) : `u8 proto`, `string modVersion`, `string serverName`, `bool pairingOpen`, `u8 capabilities` (bits : carte, inventaire, événements, chat).
 4. **Appairage** (authMode 0) — le PC doit avoir `/mineside pair` actif (fenêtre 120 s) :
    - **C→S `PAIR`** (`0x03`) : `string code` (6 chiffres), `string deviceName`.
-   - Le PC vérifie : fenêtre ouverte, code correct, pas de doublon `deviceId`. Il génère un jeton `token` (32 octets aléatoires), stocke `SHA-256(deviceId || token)` dans `devices.json`, répond :
-   - **S→C `PAIR_OK`** (`0x04`) : `bytes token(32)`, `string deviceId`, `string worldHint`.
+   - Le PC vérifie : fenêtre ouverte, code correct, pas de doublon `deviceId`. Il génère un jeton `token` (32 octets aléatoires), stocke `SHA-256(deviceId || 0x00 || token)` (hexadécimal) dans `devices.json`, répond :
+   - **S→C `PAIR_OK`** (`0x04`) : `bytes token(32)`, `string deviceId`. La session passe immédiatement `READY`.
    - En cas d'échec : `ERROR` (`0x05`) code `PAIR_DENIED` / `PAIR_EXPIRED` / `PAIR_BAD_CODE`, puis fermeture.
 5. **Authentification** (authMode 1) :
    - **C→S `AUTH`** (`0x06`) : `string deviceId`, `bytes token(32)`.
@@ -79,7 +79,7 @@ Envoyé sur changement, max 10 Hz, heartbeat 1 Hz.
 Index : `0..8` hotbar, `9..35` inventaire, `36..39` armure (pieds→tête), `40` main secondaire. Longueur fixe 41 entrées (slots vides inclus).
 
 ### 4.4 `INVENTORY_SLOT` — `0x13`
-`varint syncId`, `u8 index`, puis mêmes champs que `Slot` (sans l'index). Appliqué seulement si `syncId` correspond au dernier `INVENTORY_FULL`.
+`varint syncId`, puis un `Slot` complet (`u8 index`, `string itemId`, `u8 count`, `i16 damage`, `i16 maxDamage`, `u16 flags`, `string customName`). Appliqué seulement si `syncId` correspond au dernier `INVENTORY_FULL`.
 
 ### 4.5 `MAP_CHUNK` — `0x14`
 Le payload est compressé (`flags & 0x01`) au-delà de 64 octets.

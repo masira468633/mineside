@@ -1,11 +1,12 @@
 # Builds
 **/build/
 **/.gradle/
+**/.kotlin/
 **/out/
 **/bin/
 *.class
 *.jar
-!gradle/wrapper/gradle-wrapper.jar
+!**/gradle/wrapper/gradle-wrapper.jar
 *.apk
 *.aab
 *.dex

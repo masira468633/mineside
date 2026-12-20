@@ -1,0 +1,210 @@
+package com.masira.mineside.protocol
+
+import com.masira.mineside.net.Tls
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+class ProtocolTest {
+
+    @Test
+    fun frameRoundTrip() {
+        val payload = byteArrayOf(1, 2, 3, 4, 5)
+        val frame = FrameCodec.Frame(Protocol.PING, 0, 42, payload)
+        val encoded = FrameCodec.encode(frame)
+        assertEquals(Protocol.HEADER_SIZE + payload.size, encoded.size)
+        assertEquals('C'.code.toByte(), encoded[0])
+        assertEquals('S'.code.toByte(), encoded[1])
+        assertEquals(Protocol.VERSION.toByte(), encoded[2])
+        assertEquals(Protocol.PING.toByte(), encoded[3])
+
+        val decoded = FrameCodec.read(ByteArrayInputStream(encoded))!!
+        assertEquals(frame.type, decoded.type)
+        assertEquals(frame.seq, decoded.seq)
+        assertArrayEquals(payload, decoded.payload)
+        assertNull(FrameCodec.read(ByteArrayInputStream(ByteArray(0))))
+    }
+
+    @Test
+    fun frameStreamAndCompression() {
+        val big = ByteArray(2000) { i -> (i % 7).toByte() }
+        val compressed = FrameCodec.compressIfUseful(Protocol.INVENTORY_FULL, 7, big, 64)
+        assertTrue(compressed.compressed)
+        assertTrue(compressed.payload.size < big.size)
+        val out = ByteArrayOutputStream()
+        out.write(FrameCodec.encode(compressed))
+        out.write(FrameCodec.encode(FrameCodec.Frame(Protocol.BYE, 0, 8, ByteArray(0))))
+        val input = ByteArrayInputStream(out.toByteArray())
+        val first = FrameCodec.read(input)!!
+        assertArrayEquals(big, first.payload)
+        assertTrue(first.compressed)
+        val second = FrameCodec.read(input)!!
+        assertEquals(Protocol.BYE, second.type)
+        assertNull(FrameCodec.read(input))
+    }
+
+    @Test
+    fun rejectsBadFrames() {
+        val badMagic = FrameCodec.encode(FrameCodec.Frame(Protocol.PING, 0, 0, ByteArray(0)))
+        badMagic[0] = 'X'.code.toByte()
+        try {
+            FrameCodec.read(ByteArrayInputStream(badMagic))
+            fail("magic invalide accepté")
+        } catch (expected: ProtocolException) {
+            // ok
+        }
+        val huge = FrameCodec.encode(FrameCodec.Frame(Protocol.PING, 0, 0, ByteArray(0)))
+        huge[10] = 0x7F
+        try {
+            FrameCodec.read(ByteArrayInputStream(huge))
+            fail("trame géante acceptée")
+        } catch (expected: ProtocolException) {
+            // ok
+        }
+    }
+
+    private fun <T> roundTrip(payload: ByteArray, decoder: (PayloadReader) -> T): T {
+        val reader = PayloadReader(payload)
+        val value = decoder(reader)
+        assertEquals("octets non consommés", 0, reader.remaining())
+        return value
+    }
+
+    private fun encode(block: (PayloadWriter) -> Unit): ByteArray {
+        val w = PayloadWriter()
+        block(w)
+        return w.toByteArray()
+    }
+
+    @Test
+    fun sessionMessagesRoundTrip() {
+        val p = ByteArray(64) { it.toByte() }
+        val hello = Messages.Hello(1, "0.1.0", "device-uuid", "Pixel", 1)
+        assertEquals(hello, roundTrip(encode { hello.encode(it) }, Messages.Hello::decode))
+
+        val ack = Messages.HelloAck(1, "0.1.0", "MineSide", true, Protocol.CAP_INVENTORY)
+        assertEquals(ack, roundTrip(encode { ack.encode(it) }, Messages.HelloAck::decode))
+
+        val pair = Messages.Pair("123456", "Pixel")
+        assertEquals(pair, roundTrip(encode { pair.encode(it) }, Messages.Pair::decode))
+
+        val pairOk = Messages.PairOk(p, "device-uuid")
+        val decodedPairOk = roundTrip(encode { pairOk.encode(it) }, Messages.PairOk::decode)
+        assertArrayEquals(p, decodedPairOk.token)
+        assertEquals("device-uuid", decodedPairOk.deviceId)
+
+        val auth = Messages.Auth("device-uuid", p)
+        assertEquals(auth, roundTrip(encode { auth.encode(it) }, Messages.Auth::decode))
+
+        val authOk = Messages.AuthOk(1, "0.1.0")
+        assertEquals(authOk, roundTrip(encode { authOk.encode(it) }, Messages.AuthOk::decode))
+
+        val err = Messages.Error(Protocol.ERR_PAIR_BAD_CODE, "Code incorrect")
+        assertEquals(err, roundTrip(encode { err.encode(it) }, Messages.Error::decode))
+
+        val ping = Messages.PingPong(1_797_000_000_123L)
+        assertEquals(ping, roundTrip(encode { ping.encode(it) }, Messages.PingPong::decode))
+
+        val bye = Messages.Bye("déconnexion")
+        assertEquals(bye, roundTrip(encode { bye.encode(it) }, Messages.Bye::decode))
+    }
+
+    @Test
+    fun stateMessagesRoundTrip() {
+        val world = Messages.WorldState(
+            "wk-1", "Monde", "", "minecraft:overworld", 6000L, 123456L,
+            "minecraft:plains", Protocol.WORLD_DAY, 2, 63,
+        )
+        assertEquals(world, roundTrip(encode { world.encode(it) }, Messages.WorldState::decode))
+
+        val effects = listOf(
+            Messages.Effect("minecraft:speed", 1, 200),
+            Messages.Effect("minecraft:night_vision", 0, 6000),
+        )
+        val player = Messages.PlayerState(
+            Protocol.PLAYER_SPRINTING or Protocol.PLAYER_ON_GROUND,
+            1.5, 64.0, -3.25, 90.0f, -12.5f, 18.5f, 20.0f, 4.0f, 17, 3.5f, 12, 30, 0.45f, 300, effects,
+        )
+        assertEquals(player, roundTrip(encode { player.encode(it) }, Messages.PlayerState::decode))
+
+        val slots = ArrayList<Messages.Slot>()
+        for (i in 0 until Protocol.INVENTORY_SLOTS) {
+            slots.add(
+                when (i) {
+                    0 -> Messages.Slot(i, "minecraft:diamond_pickaxe", 1, 120, 1561, Protocol.SLOT_ENCHANTED, "")
+                    36 -> Messages.Slot(i, "minecraft:iron_boots", 1, 5, 195, 0, "")
+                    40 -> Messages.Slot(i, "minecraft:torch", 64, 0, 0, 0, "")
+                    8 -> Messages.Slot(i, "minecraft:oak_planks", 32, 0, 0, Protocol.SLOT_CUSTOM_NAME, "Réserve")
+                    else -> Messages.Slot(i, "", 0, 0, 0, 0, "")
+                },
+            )
+        }
+        val inv = Messages.InventoryFull(3, slots)
+        val decodedInv = roundTrip(encode { inv.encode(it) }, Messages.InventoryFull::decode)
+        assertEquals(3, decodedInv.syncId)
+        assertEquals(41, decodedInv.slots.size)
+        assertEquals(slots[0], decodedInv.slots[0])
+        assertEquals(slots[36], decodedInv.slots[36])
+        assertEquals(slots[40], decodedInv.slots[40])
+        assertTrue(decodedInv.slots[1].empty)
+        assertTrue(decodedInv.slots[1].itemId.isEmpty())
+
+        val changed = Messages.Slot(8, "minecraft:oak_planks", 31, 0, 0, 0, "")
+        val delta = Messages.InventorySlot(3, changed)
+        assertEquals(delta, roundTrip(encode { delta.encode(it) }, Messages.InventorySlot::decode))
+
+        val sub = Messages.Subscriptions(true, 8, 10, false, true)
+        assertEquals(sub, roundTrip(encode { sub.encode(it) }, Messages.Subscriptions::decode))
+
+        val req = Messages.RequestSync(Protocol.SYNC_WORLD or Protocol.SYNC_INVENTORY)
+        assertEquals(req, roundTrip(encode { req.encode(it) }, Messages.RequestSync::decode))
+    }
+
+    @Test
+    fun rejectsMalformedPayloads() {
+        try {
+            PayloadReader(byteArrayOf(1, 2)).readI32()
+            fail("lecture hors bornes acceptée")
+        } catch (expected: ProtocolException) {
+            // ok
+        }
+        try {
+            val r = PayloadReader(byteArrayOf(1, 1, 0, 15, 's'.code.toByte(), 't'.code.toByte(), 'o'.code.toByte(), 'n'.code.toByte(), 'e'.code.toByte(), 1, 0, 0, 0, 0, 0, 0, 0))
+            Messages.InventoryFull.decode(r)
+            fail("inventaire incomplet accepté")
+        } catch (expected: ProtocolException) {
+            // ok
+        }
+    }
+
+    @Test
+    fun goldenBytesMatchPcMod() {
+        // Vecteurs identiques à ProtocolTest.java (mod PC) : tout écart casse l'interopérabilité.
+        val hello = Messages.Hello(1, "0.1.0", "dev-1", "Pixel", 0)
+        assertEquals("010005302e312e3000056465762d310005506978656c00", FrameCodec.hex(encode { hello.encode(it) }))
+
+        val world = Messages.WorldState(
+            "wk-1", "Monde", "", "minecraft:overworld", 6000L, 123456L,
+            "minecraft:plains", Protocol.WORLD_DAY, 2, 63,
+        )
+        assertEquals(
+            "0004776b2d3100054d6f6e6465000000136d696e6563726166743a6f766572776f726c640000000000001770000000000001e24000106d696e6563726166743a706c61696e7304020000003f",
+            FrameCodec.hex(encode { world.encode(it) }),
+        )
+    }
+
+    @Test
+    fun pairingCodeDerivationMatchesPc() {
+        // Le code est dérivé des 3 premiers octets de SHA-256(SPKI) modulo 1_000_000.
+        assertEquals("000000", Tls.pairingCodeFromSpki(byteArrayOf(0, 0, 0)))
+        assertEquals("999999", Tls.pairingCodeFromSpki(byteArrayOf(0x0F, 0x42, 0x3F))) // 0x0F423F = 999999
+        assertEquals("040000", Tls.pairingCodeFromSpki(byteArrayOf(0x00, 0x9C.toByte(), 0x40))) // 0x009C40 = 40000
+        assertEquals("193046", Tls.pairingCodeFromSpki(byteArrayOf(0x12, 0x34, 0x56))) // 0x123456 = 1193046 % 1e6
+    }
+}

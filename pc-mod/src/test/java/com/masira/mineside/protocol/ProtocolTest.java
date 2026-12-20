@@ -1,0 +1,254 @@
+package com.masira.mineside.protocol;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.junit.Test;
+
+import com.masira.mineside.protocol.FrameCodec.Frame;
+import com.masira.mineside.protocol.Messages.Auth;
+import com.masira.mineside.protocol.Messages.AuthOk;
+import com.masira.mineside.protocol.Messages.Bye;
+import com.masira.mineside.protocol.Messages.Effect;
+import com.masira.mineside.protocol.Messages.Error;
+import com.masira.mineside.protocol.Messages.Hello;
+import com.masira.mineside.protocol.Messages.HelloAck;
+import com.masira.mineside.protocol.Messages.InventoryFull;
+import com.masira.mineside.protocol.Messages.InventorySlot;
+import com.masira.mineside.protocol.Messages.Pair;
+import com.masira.mineside.protocol.Messages.PairOk;
+import com.masira.mineside.protocol.Messages.PingPong;
+import com.masira.mineside.protocol.Messages.PlayerState;
+import com.masira.mineside.protocol.Messages.RequestSync;
+import com.masira.mineside.protocol.Messages.Slot;
+import com.masira.mineside.protocol.Messages.Subscriptions;
+import com.masira.mineside.protocol.Messages.WorldState;
+
+public class ProtocolTest {
+	@Test
+	public void frameRoundTrip() throws Exception {
+		byte[] payload = {1, 2, 3, 4, 5};
+		Frame frame = new Frame(Protocol.PING, 0, 42, payload);
+		byte[] encoded = FrameCodec.encode(frame);
+		assertEquals(Protocol.HEADER_SIZE + payload.length, encoded.length);
+		assertEquals('C', encoded[0]);
+		assertEquals('S', encoded[1]);
+		assertEquals(Protocol.VERSION, encoded[2]);
+		assertEquals(Protocol.PING, encoded[3]);
+
+		Frame decoded = FrameCodec.read(new ByteArrayInputStream(encoded));
+		assertEquals(frame.type(), decoded.type());
+		assertEquals(frame.seq(), decoded.seq());
+		assertArrayEquals(payload, decoded.payload());
+		assertNull(FrameCodec.read(new ByteArrayInputStream(new byte[0])));
+	}
+
+	@Test
+	public void frameStreamAndCompression() throws Exception {
+		byte[] big = new byte[2000];
+		for (int i = 0; i < big.length; i++) {
+			big[i] = (byte) (i % 7);
+		}
+		Frame compressed = FrameCodec.compressIfUseful(Protocol.INVENTORY_FULL, 7, big, 64);
+		assertTrue(compressed.compressed());
+		assertTrue(compressed.payload().length < big.length);
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		FrameCodec.write(out, compressed);
+		FrameCodec.write(out, new Frame(Protocol.BYE, 0, 8, new byte[0]));
+		ByteArrayInputStream in = new ByteArrayInputStream(out.toByteArray());
+		Frame first = FrameCodec.read(in);
+		assertArrayEquals(big, first.payload());
+		assertTrue(first.compressed());
+		Frame second = FrameCodec.read(in);
+		assertEquals(Protocol.BYE, second.type());
+		assertNull(FrameCodec.read(in));
+	}
+
+	@Test
+	public void rejectsBadFrames() {
+		byte[] encoded = FrameCodec.encode(new Frame(Protocol.PING, 0, 0, new byte[0]));
+		encoded[0] = 'X';
+		try {
+			FrameCodec.read(new ByteArrayInputStream(encoded));
+			fail("magic invalide accepté");
+		} catch (Exception expected) {
+			// ok
+		}
+		byte[] huge = FrameCodec.encode(new Frame(Protocol.PING, 0, 0, new byte[0]));
+		huge[10] = 0x7F;
+		try {
+			FrameCodec.read(new ByteArrayInputStream(huge));
+			fail("trame géante acceptée");
+		} catch (Exception expected) {
+			// ok
+		}
+	}
+
+	private static <T> T roundTrip(int type, byte[] payload, Decoder<T> decoder) {
+		PayloadReader reader = new PayloadReader(payload);
+		T value = decoder.decode(reader);
+		assertEquals("octets non consommés pour le type " + type, 0, reader.remaining());
+		return value;
+	}
+
+	private interface Decoder<T> {
+		T decode(PayloadReader r);
+	}
+
+	@Test
+	public void sessionMessagesRoundTrip() {
+		byte[] p = new byte[64];
+		for (int i = 0; i < p.length; i++) {
+			p[i] = (byte) i;
+		}
+		Hello hello = new Hello(1, "0.1.0", "device-uuid", "Pixel", 1);
+		PayloadWriter w = new PayloadWriter();
+		hello.encode(w);
+		assertEquals(hello, roundTrip(Protocol.HELLO, w.toByteArray(), Hello::decode));
+
+		HelloAck ack = new HelloAck(1, "0.1.0", "MineSide", true, Protocol.CAP_INVENTORY);
+		w = new PayloadWriter();
+		ack.encode(w);
+		assertEquals(ack, roundTrip(Protocol.HELLO_ACK, w.toByteArray(), HelloAck::decode));
+
+		Pair pair = new Pair("123456", "Pixel");
+		w = new PayloadWriter();
+		pair.encode(w);
+		assertEquals(pair, roundTrip(Protocol.PAIR, w.toByteArray(), Pair::decode));
+
+		PairOk pairOk = new PairOk(p, "device-uuid");
+		w = new PayloadWriter();
+		pairOk.encode(w);
+		PairOk decodedPairOk = roundTrip(Protocol.PAIR_OK, w.toByteArray(), PairOk::decode);
+		assertArrayEquals(p, decodedPairOk.token());
+		assertEquals("device-uuid", decodedPairOk.deviceId());
+
+		Auth auth = new Auth("device-uuid", p);
+		w = new PayloadWriter();
+		auth.encode(w);
+		assertArrayEquals(p, roundTrip(Protocol.AUTH, w.toByteArray(), Auth::decode).token());
+
+		AuthOk authOk = new AuthOk(1, "0.1.0");
+		w = new PayloadWriter();
+		authOk.encode(w);
+		assertEquals(authOk, roundTrip(Protocol.AUTH_OK, w.toByteArray(), AuthOk::decode));
+
+		Error err = new Error(Protocol.ERR_PAIR_BAD_CODE, "Code incorrect");
+		w = new PayloadWriter();
+		err.encode(w);
+		assertEquals(err, roundTrip(Protocol.ERROR, w.toByteArray(), Error::decode));
+
+		PingPong ping = new PingPong(1_797_000_000_123L);
+		w = new PayloadWriter();
+		ping.encode(w);
+		assertEquals(ping, roundTrip(Protocol.PING, w.toByteArray(), PingPong::decode));
+
+		Bye bye = new Bye("déconnexion");
+		w = new PayloadWriter();
+		bye.encode(w);
+		assertEquals(bye, roundTrip(Protocol.BYE, w.toByteArray(), Bye::decode));
+	}
+
+	@Test
+	public void stateMessagesRoundTrip() {
+		WorldState world = new WorldState("wk-1", "Monde", "", "minecraft:overworld", 6000L, 123456L,
+				"minecraft:plains", Protocol.WORLD_DAY, 2, 63);
+		PayloadWriter w = new PayloadWriter();
+		world.encode(w);
+		assertEquals(world, roundTrip(Protocol.WORLD_STATE, w.toByteArray(), WorldState::decode));
+
+		List<Effect> effects = List.of(new Effect("minecraft:speed", 1, 200),
+				new Effect("minecraft:night_vision", 0, 6000));
+		PlayerState player = new PlayerState(
+				Protocol.PLAYER_SPRINTING | Protocol.PLAYER_ON_GROUND,
+				1.5, 64.0, -3.25, 90.0f, -12.5f, 18.5f, 20.0f, 4.0f, 17, 3.5f, 12, 30, 0.45f, 300, effects);
+		w = new PayloadWriter();
+		player.encode(w);
+		assertEquals(player, roundTrip(Protocol.PLAYER_STATE, w.toByteArray(), PlayerState::decode));
+
+		List<Slot> slots = new ArrayList<>();
+		for (int i = 0; i < Protocol.INVENTORY_SLOTS; i++) {
+			if (i == 0) {
+				slots.add(new Slot(i, "minecraft:diamond_pickaxe", 1, 120, 1561, Protocol.SLOT_ENCHANTED, ""));
+			} else if (i == 36) {
+				slots.add(new Slot(i, "minecraft:iron_boots", 1, 5, 195, 0, ""));
+			} else if (i == 40) {
+				slots.add(new Slot(i, "minecraft:torch", 64, 0, 0, 0, ""));
+			} else if (i == 8) {
+				slots.add(new Slot(i, "minecraft:oak_planks", 32, 0, 0, Protocol.SLOT_CUSTOM_NAME, "Réserve"));
+			} else {
+				slots.add(new Slot(i, "", 0, 0, 0, 0, ""));
+			}
+		}
+		InventoryFull inv = new InventoryFull(3, slots);
+		w = new PayloadWriter();
+		inv.encode(w);
+		InventoryFull decodedInv = roundTrip(Protocol.INVENTORY_FULL, w.toByteArray(), InventoryFull::decode);
+		assertEquals(3, decodedInv.syncId());
+		assertEquals(41, decodedInv.slots().size());
+		assertEquals(slots.get(0), decodedInv.slots().get(0));
+		assertEquals(slots.get(36), decodedInv.slots().get(36));
+		assertEquals(slots.get(40), decodedInv.slots().get(40));
+		assertTrue(decodedInv.slots().get(1).itemId().isEmpty());
+
+		Slot changed = new Slot(8, "minecraft:oak_planks", 31, 0, 0, 0, "");
+		InventorySlot delta = new InventorySlot(3, changed);
+		w = new PayloadWriter();
+		delta.encode(w);
+		assertEquals(delta, roundTrip(Protocol.INVENTORY_SLOT, w.toByteArray(), InventorySlot::decode));
+
+		Subscriptions sub = new Subscriptions(true, 8, 10, false, true);
+		w = new PayloadWriter();
+		sub.encode(w);
+		assertEquals(sub, roundTrip(Protocol.SET_SUBSCRIPTIONS, w.toByteArray(), Subscriptions::decode));
+
+		RequestSync req = new RequestSync(Protocol.SYNC_WORLD | Protocol.SYNC_INVENTORY);
+		w = new PayloadWriter();
+		req.encode(w);
+		assertEquals(req, roundTrip(Protocol.REQUEST_SYNC, w.toByteArray(), RequestSync::decode));
+	}
+
+	@Test
+	public void rejectsMalformedPayloads() {
+		try {
+			new PayloadReader(new byte[] {1, 2}).readI32();
+			fail("lecture hors bornes acceptée");
+		} catch (ProtocolException expected) {
+			// ok
+		}
+		try {
+			new InventoryFull(1, List.of(new Slot(0, "minecraft:stone", 1, 0, 0, 0, ""))).encode(new PayloadWriter());
+			PayloadReader r = new PayloadReader(new byte[] {1, 1, 0, 15, 's', 't', 'o', 'n', 'e', 1, 0, 0, 0, 0, 0, 0, 0});
+			InventoryFull.decode(r);
+			fail("inventaire incomplet accepté");
+		} catch (ProtocolException expected) {
+			// ok
+		}
+	}
+
+	@Test
+	public void goldenBytesForAndroid() {
+		// Vecteurs de référence à recopier dans ProtocolTest.kt côté Android.
+		Hello hello = new Hello(1, "0.1.0", "dev-1", "Pixel", 0);
+		PayloadWriter w = new PayloadWriter();
+		hello.encode(w);
+		assertEquals("010005302e312e3000056465762d310005506978656c00", FrameCodec.hex(w.toByteArray()));
+
+		WorldState world = new WorldState("wk-1", "Monde", "", "minecraft:overworld", 6000L, 123456L,
+				"minecraft:plains", Protocol.WORLD_DAY, 2, 63);
+		w = new PayloadWriter();
+		world.encode(w);
+		assertEquals(
+				"0004776b2d3100054d6f6e6465000000136d696e6563726166743a6f766572776f726c640000000000001770000000000001e24000106d696e6563726166743a706c61696e7304020000003f",
+				FrameCodec.hex(w.toByteArray()));
+	}
+}
