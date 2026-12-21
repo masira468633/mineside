@@ -67,7 +67,7 @@ Codes d'erreur : `1 PROTOCOL_UNSUPPORTED`, `2 AUTH_FAILED`, `3 PAIR_DENIED`, `4 
 
 ### 4.1 `WORLD_STATE` — `0x10`
 Envoyé à la connexion, au changement de monde/dimension et 1 Hz si changement (heartbeat 5 s).
-`string worldKey` (hash stable : monde solo ou adresse serveur + dimension), `string worldName`, `string serverAddress` (vide en solo), `string dimension`, `i64 dayTime`, `i64 gameTime`, `string biome`, `u8 flags` (bit0 pluie, bit1 orage, bit2 plein jour), `u8 difficulty`, `i32 seaLevel`.
+`string worldKey` (hash stable : monde solo ou adresse serveur + dimension), `string worldName`, `string serverAddress` (vide en solo), `string dimension`, `i64 dayTime`, `i64 gameTime`, `string biome`, `u8 flags` (bit0 pluie, bit1 orage, bit2 plein jour), `u8 difficulty`, `i32 seaLevel`, `i64 seed` (graine du monde, `0` si inconnue ; champ ajouté en fin de payload en v1, un récepteur ancien ignore le reliquat).
 
 ### 4.2 `PLAYER_STATE` — `0x11`
 Envoyé sur changement, max 10 Hz, heartbeat 1 Hz.

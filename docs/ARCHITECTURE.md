@@ -54,7 +54,7 @@ Le PC **pousse** un flux d'état compact ; le téléphone **stocke, calcule et a
 
 ## App Android
 
-- **Stack** : Kotlin, Jetpack Compose (Material 3), coroutines, Room/SQLite. `minSdk 33` (Android 13+) → TLS 1.3 natif, pas de repli TLS 1.2 à gérer.
+- **Stack** : Kotlin, Jetpack Compose (Material 3), coroutines, SQLite brut (`MapStore`, sans Room/KSP pour l'instant). `minSdk 33` (Android 13+) → TLS 1.3 natif, pas de repli TLS 1.2 à gérer.
 - **Écrans** :
   - Connexion : Wi-Fi (IP + port, découverte LAN optionnelle) / USB (bouton « Connecter en USB » → `127.0.0.1:27431`), appairage par code, état de connexion, RTT.
   - Tableau de bord : grille de tuiles réordonnables et activables — Carte, Coordonnées, Joueur (vie/faim/armure/XP/effets), Monde (biome/heure/météo), Inventaire, Statistiques, Outils, Alertes.

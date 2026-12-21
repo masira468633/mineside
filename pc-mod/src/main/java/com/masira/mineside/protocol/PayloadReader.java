@@ -97,6 +97,18 @@ public final class PayloadReader {
 		return s;
 	}
 
+	/** Lit des octets bruts sans préfixe de longueur. */
+	public byte[] readRaw(int len) {
+		if (len < 0 || len > Protocol.MAX_DECOMPRESSED) {
+			throw new ProtocolException("Longueur brute invalide: " + len);
+		}
+		need(len);
+		byte[] out = new byte[len];
+		System.arraycopy(data, pos, out, 0, len);
+		pos += len;
+		return out;
+	}
+
 	public byte[] readBytes() {
 		int len = readI32();
 		if (len < 0 || len > Protocol.MAX_DECOMPRESSED) {

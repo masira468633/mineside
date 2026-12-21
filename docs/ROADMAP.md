@@ -22,14 +22,14 @@ Objectif : voir l'état du joueur et l'inventaire sur le téléphone, en Wi-Fi *
   - CPU du mod mesuré : ≤ 1 ms/tick moyen sur le thread client (cible), 0 allocation de chunk ;
   - APK debug installé par `adb install`, jar dans le dossier `mods` de l'instance SKLauncher Fabric.
 
-## P2 — Carte, waypoints, monde
-- **Mod** : `ChunkExtractor` (palette + 256 colonnes), `MAP_CHUNK`/`CHUNK_UNLOAD`, abonnements, budget et backpressure.
-- **Android** : rendu de carte (Canvas + bitmaps par chunk, zoom/pan, marqueur joueur), stockage Room par monde/dimension, waypoints et marqueurs de mort, vue monde (biome, heure, météo, difficulté, graine si disponible).
-- **Critères** :
-  - carte explorée persistante après redémarrage de l'app et reconnexion ;
-  - chunk jamais renvoyé sans modification ; déplacement fluide sur 500+ chunks stockés ;
-  - extraction ≤ 1 chunk / 100 ms, pas de saccade perceptible dans Minecraft (mesure frametime avant/après) ;
-  - Wi-Fi : débit carte mesuré et documenté.
+## P2 — Carte, waypoints, monde (code écrit, tests + builds verts le 2026-12-21 ; validation matériel à faire)
+- **Mod** : `ChunkExtractor` (palette + 256 colonnes, 1 chunk/100 ms, chunks les plus proches d'abord), `MAP_CHUNK`/`CHUNK_UNLOAD`, abonnements (`SET_SUBSCRIPTIONS`, rayon effectif borné par la config), `REQUEST_SYNC` flag carte, backpressure (abandon des envois carte au-delà de 128 trames en file), `mapStreaming=1` par défaut, `seed` en fin de `WORLD_STATE`, stats carte dans `/mineside stats` — **fait**.
+- **Android** : rendu de carte (Canvas + bitmap 16×16 par chunk mis à l'échelle sans interpolation, zoom/pan, marqueur joueur orienté, ombrage relief), stockage persistant par monde/dimension en SQLite brut `mineside_map.db` (décision : pas de Room/KSP), waypoints (ajout par appui long ou « Waypoint ici », couleurs, centrage, suppression ; `kind=1` prêt pour les marqueurs de mort branchés sur `GAME_EVENT` en P3), vue monde (biome, heure, météo, difficulté, graine sur le tableau de bord + bandeau carte), onglet Carte, abonnement carte actif seulement quand l'onglet est visible — **fait**.
+- **Reste à valider sur matériel réel** :
+  - [ ] carte explorée persistante après redémarrage de l'app et reconnexion ;
+  - [ ] chunk jamais renvoyé sans modification ; déplacement fluide sur 500+ chunks stockés ;
+  - [ ] extraction ≤ 1 chunk / 100 ms, pas de saccade perceptible dans Minecraft (frametime avant/après, `/mineside stats`) ;
+  - [ ] Wi-Fi : débit carte mesuré et documenté.
 
 ## P3 — Statistiques, recherche de minerais, outils
 - **Mod** : `GAME_EVENT` (blocs, morts, kills, dégâts, advancements), flags « minerai » dans les palettes, `/mineside stats` (octets, chunks, temps passé).

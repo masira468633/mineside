@@ -65,5 +65,11 @@ class PayloadWriter(initialCapacity: Int = 64) {
         return this
     }
 
+    /** Écrit des octets bruts sans préfixe de longueur (champs fixes, colonnes de chunk). */
+    fun writeRaw(value: ByteArray): PayloadWriter {
+        out.write(value)
+        return this
+    }
+
     fun toByteArray(): ByteArray = out.toByteArray()
 }

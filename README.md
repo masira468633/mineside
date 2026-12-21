@@ -11,7 +11,8 @@
 
 ## État
 
-**P1 — validé sur matériel réel** (2026-12-21 : Minecraft 26.4.1 + Fabric, appairage, Wi-Fi et USB). Décisions verrouillées :
+**P1 — validé sur matériel réel** (2026-12-21 : Minecraft 26.4.1 + Fabric, appairage, Wi-Fi et USB).
+**P2 — code écrit, tests + builds verts** (2026-12-21 : carte, waypoints, vue monde) ; validation sur matériel réel restante. Décisions verrouillées :
 - téléphone **Android 13+** → `minSdk 33`, TLS 1.3 et Compose sans rétrocompatibilité ;
 - **Wi-Fi et USB dès P1** ;
 - **Fabric** (Loader 0.20.1) ;
@@ -19,8 +20,8 @@
 - Minecraft installé via **SKLauncher** (à installer avec Java 25, puis instance Fabric 26.4.1).
 
 Où en est le code :
-- `pc-mod/` : mod Fabric client-only (Java 25) — protocole v1 + tests, serveur TLS 1.3 (`LocalServer`), identité/certificat auto-signé (`Identity`), config `config/mineside/config.json`, collecteur d'état monde/joueur/inventaire (`GameCollector`), commandes `/mineside pair|status|devices|revoke|stats`. Build : `gradlew test build` avec JDK 25 (Loom 1.20-SNAPSHOT, Gradle 9.9.4). Jar : `pc-mod/build/libs/mineside-0.1.0.jar`.
-- `android/` : app Kotlin + Compose — protocole + tests, TLS 1.3 épinglé SPKI + appairage, connexion Wi-Fi/USB, tableau de bord (santé, faim, armure, XP, respiration, effets, monde, RTT) et inventaire (41 slots, durabilité, enchantements, détail). Build : `gradlew :app:testDebugUnitTest :app:assembleDebug` avec JDK 21 et `ANDROID_HOME`. APK : `android/app/build/outputs/apk/debug/app-debug.apk`.
+- `pc-mod/` : mod Fabric client-only (Java 25) — protocole v1 + tests, serveur TLS 1.3 (`LocalServer`), identité/certificat auto-signé (`Identity`), config `config/mineside/config.json`, collecteur d'état monde/joueur/inventaire (`GameCollector`), extraction carte (`ChunkExtractor` : palette + 256 colonnes, 1 chunk/100 ms, `MAP_CHUNK`/`CHUNK_UNLOAD`, backpressure), commandes `/mineside pair|status|devices|revoke|stats` (stats tick + carte). Build : `gradlew test build` avec JDK 25 (Loom 1.20-SNAPSHOT, Gradle 9.9.4). Jar : `pc-mod/build/libs/mineside-0.1.0.jar`.
+- `android/` : app Kotlin + Compose — protocole + tests, TLS 1.3 épinglé SPKI + appairage, connexion Wi-Fi/USB, onglet Tableau de bord (santé, faim, armure, XP, respiration, effets, monde avec graine, RTT), onglet Inventaire (41 slots, durabilité, enchantements, détail) et onglet Carte (Canvas 16×16 par chunk, zoom/pan, marqueur joueur orienté, waypoints persistants, exploration persistée en SQLite par monde/dimension). Build : `gradlew :app:testDebugUnitTest :app:assembleDebug` avec JDK 21 et `ANDROID_HOME`. APK : `android/app/build/outputs/apk/debug/app-debug.apk`.
 - `tools/usb-connect.ps1` : `adb reverse tcp:27431 tcp:27431` ; `tools/build-mod.ps1` (`-Deploy`) et `tools/build-android.ps1` (`-Install`).
 - Test réel P1 : jar `mineside-0.1.0.jar` + `fabric-api-0.170.0+26.4.1.jar` dans `.minecraft\mods`, APK debug installé sur le téléphone, appairage `/mineside pair`, tableau de bord et inventaire OK en Wi-Fi et USB ; `/mineside stats` affiche le coût du mod par tick.
 

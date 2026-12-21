@@ -103,6 +103,7 @@ private fun WorldCard(world: WorldUi) {
         InfoRow("Météo", weatherLabel(world.flags))
         InfoRow("Difficulté", difficultyLabel(world.difficulty))
         InfoRow("Niveau de la mer", "Y ${world.seaLevel}")
+        InfoRow("Graine", if (world.seed != 0L) world.seed.toString() else "—", mono = true)
     }
 }
 

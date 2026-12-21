@@ -80,6 +80,22 @@ object Protocol {
 
     const val INVENTORY_SLOTS = 41
 
+    // Carte
+    const val MAP_KIND_SURFACE = 0
+    const val MAP_COL_EMPTY = 1
+    const val MAP_COL_UNDERWATER = 1 shl 1
+    const val MAP_COL_CAVE = 1 shl 2
+    const val MAP_BLOCK_ORE = 1
+    const val MAP_BLOCK_LIQUID = 1 shl 1
+    const val MAP_BLOCK_VEGETATION = 1 shl 2
+    const val MAP_BLOCK_TRUNK = 1 shl 3
+    const val MAP_BLOCK_SNOW_ICE = 1 shl 4
+    const val MAP_BLOCK_INTERESTING = 1 shl 5
+    const val MAP_COLUMNS = 256
+    const val MAP_COLUMN_BYTES = 6
+    const val MAP_MAX_PALETTE = 256
+    const val MAP_MAX_BIOMES = 256
+
     // Index des slots utiles (vanilla)
     const val SLOT_CRAFT = 0
     const val SLOT_ARMOR_FEET = 36

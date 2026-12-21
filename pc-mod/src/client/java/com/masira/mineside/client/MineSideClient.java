@@ -210,6 +210,11 @@ public final class MineSideClient implements ClientModInitializer {
 			feedback(source, String.format(Locale.ROOT,
 					"Coût thread client : moyenne %.3f ms/tick · pic %.3f ms (sur %d ticks, cible ≤ 1 ms)",
 					collector.avgTickMs(), collector.maxTickMs(), collector.tickSampleCount()), ChatFormatting.WHITE);
+			ChunkExtractor map = collector.mapStats();
+			feedback(source, String.format(Locale.ROOT,
+					"Carte : %d chunk(s) envoyé(s) · %d extrait(s) · extraction moy %.2f ms / dernière %.2f ms · %d abandon(s) backpressure",
+					map.chunksSent(), map.chunksExtracted(), map.avgExtractMs(), map.lastExtractMs(),
+					map.chunksSkipped()), ChatFormatting.WHITE);
 		}
 	}
 

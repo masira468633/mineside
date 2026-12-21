@@ -129,17 +129,145 @@ object Messages {
         val flags: Int,
         val difficulty: Int,
         val seaLevel: Int,
+        val seed: Long = 0L,
     ) {
         fun encode(w: PayloadWriter) {
             w.writeString(worldKey).writeString(worldName).writeString(serverAddress).writeString(dimension)
                 .writeI64(dayTime).writeI64(gameTime).writeString(biome).writeU8(flags).writeU8(difficulty).writeI32(seaLevel)
+                .writeI64(seed)
         }
 
         companion object {
-            fun decode(r: PayloadReader) = WorldState(
-                r.readString(), r.readString(), r.readString(), r.readString(),
-                r.readI64(), r.readI64(), r.readString(), r.readU8(), r.readU8(), r.readI32(),
-            )
+            fun decode(r: PayloadReader): WorldState {
+                val worldKey = r.readString()
+                val worldName = r.readString()
+                val serverAddress = r.readString()
+                val dimension = r.readString()
+                val dayTime = r.readI64()
+                val gameTime = r.readI64()
+                val biome = r.readString()
+                val flags = r.readU8()
+                val difficulty = r.readU8()
+                val seaLevel = r.readI32()
+                // Champ ajouté en fin de payload (v1) : tolère les anciens mods sans graine.
+                val seed = if (r.remaining() >= 8) r.readI64() else 0L
+                return WorldState(worldKey, worldName, serverAddress, dimension, dayTime, gameTime, biome, flags, difficulty, seaLevel, seed)
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- carte
+
+    data class PaletteEntry(val blockId: String, val r: Int, val g: Int, val b: Int, val kindFlags: Int) {
+        val color: Int get() = (0xFF shl 24) or ((r and 0xFF) shl 16) or ((g and 0xFF) shl 8) or (b and 0xFF)
+
+        fun encode(w: PayloadWriter) {
+            w.writeString(blockId).writeU8(r).writeU8(g).writeU8(b).writeU8(kindFlags)
+        }
+
+        companion object {
+            fun decode(r: PayloadReader) = PaletteEntry(r.readString(), r.readU8(), r.readU8(), r.readU8(), r.readU8())
+        }
+    }
+
+    data class BiomeEntry(val id: String, val r: Int, val g: Int, val b: Int) {
+        fun encode(w: PayloadWriter) {
+            w.writeString(id).writeU8(r).writeU8(g).writeU8(b)
+        }
+
+        companion object {
+            fun decode(r: PayloadReader) = BiomeEntry(r.readString(), r.readU8(), r.readU8(), r.readU8())
+        }
+    }
+
+    /** Chunk de carte : palette de blocs, palette de biomes et 256 colonnes fixes de 6 octets (ordre z*16+x). */
+    data class MapChunk(
+        val dimension: String,
+        val chunkX: Int,
+        val chunkZ: Int,
+        val kind: Int,
+        val palette: List<PaletteEntry>,
+        val biomes: List<BiomeEntry>,
+        val columns: ByteArray,
+    ) {
+        val key: Long get() = chunkKey(chunkX, chunkZ)
+
+        init {
+            require(columns.size == Protocol.MAP_COLUMNS * Protocol.MAP_COLUMN_BYTES) {
+                "Colonnes de chunk invalides: ${columns.size}"
+            }
+        }
+
+        fun topY(i: Int): Int {
+            val o = i * Protocol.MAP_COLUMN_BYTES
+            return ((columns[o].toInt() shl 8) or (columns[o + 1].toInt() and 0xFF)).toShort().toInt()
+        }
+
+        fun paletteIndex(i: Int): Int {
+            val o = i * Protocol.MAP_COLUMN_BYTES + 2
+            return ((columns[o].toInt() and 0xFF) shl 8) or (columns[o + 1].toInt() and 0xFF)
+        }
+
+        fun biomeIndex(i: Int): Int = columns[i * Protocol.MAP_COLUMN_BYTES + 4].toInt() and 0xFF
+
+        fun colFlags(i: Int): Int = columns[i * Protocol.MAP_COLUMN_BYTES + 5].toInt() and 0xFF
+
+        fun encode(w: PayloadWriter) {
+            w.writeString(dimension).writeI32(chunkX).writeI32(chunkZ).writeU8(kind)
+            w.writeVarInt(palette.size)
+            for (e in palette) e.encode(w)
+            w.writeVarInt(biomes.size)
+            for (b in biomes) b.encode(w)
+            w.writeRaw(columns)
+        }
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is MapChunk) return false
+            return dimension == other.dimension && chunkX == other.chunkX && chunkZ == other.chunkZ &&
+                kind == other.kind && palette == other.palette && biomes == other.biomes && columns.contentEquals(other.columns)
+        }
+
+        override fun hashCode(): Int {
+            var result = dimension.hashCode()
+            result = 31 * result + chunkX
+            result = 31 * result + chunkZ
+            result = 31 * result + kind
+            result = 31 * result + palette.hashCode()
+            result = 31 * result + biomes.hashCode()
+            result = 31 * result + columns.contentHashCode()
+            return result
+        }
+
+        companion object {
+            fun chunkKey(chunkX: Int, chunkZ: Int): Long = (chunkX.toLong() shl 32) or (chunkZ.toLong() and 0xFFFFFFFFL)
+
+            fun decode(r: PayloadReader): MapChunk {
+                val dimension = r.readString()
+                val chunkX = r.readI32()
+                val chunkZ = r.readI32()
+                val kind = r.readU8()
+                val paletteLen = r.readVarInt()
+                if (paletteLen < 0 || paletteLen > Protocol.MAP_MAX_PALETTE) throw ProtocolException("Palette de chunk invalide: $paletteLen")
+                val palette = ArrayList<PaletteEntry>(paletteLen)
+                for (i in 0 until paletteLen) palette.add(PaletteEntry.decode(r))
+                val biomeLen = r.readVarInt()
+                if (biomeLen < 0 || biomeLen > Protocol.MAP_MAX_BIOMES) throw ProtocolException("Palette de biomes invalide: $biomeLen")
+                val biomes = ArrayList<BiomeEntry>(biomeLen)
+                for (i in 0 until biomeLen) biomes.add(BiomeEntry.decode(r))
+                val columns = r.readRaw(Protocol.MAP_COLUMNS * Protocol.MAP_COLUMN_BYTES)
+                return MapChunk(dimension, chunkX, chunkZ, kind, palette, biomes, columns)
+            }
+        }
+    }
+
+    data class ChunkUnload(val dimension: String, val chunkX: Int, val chunkZ: Int) {
+        fun encode(w: PayloadWriter) {
+            w.writeString(dimension).writeI32(chunkX).writeI32(chunkZ)
+        }
+
+        companion object {
+            fun decode(r: PayloadReader) = ChunkUnload(r.readString(), r.readI32(), r.readI32())
         }
     }
 

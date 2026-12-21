@@ -45,6 +45,7 @@ final class GameCollector implements LocalServer.Listener {
 	private final ModConfig config;
 	private final ConcurrentLinkedQueue<PendingSync> pending = new ConcurrentLinkedQueue<>();
 	private final List<Messages.Slot> sentSlots = new ArrayList<>(SLOT_COUNT);
+	private final ChunkExtractor map = new ChunkExtractor();
 	private final long[] tickNanos = new long[TICK_SAMPLES];
 	private int tickIndex;
 	private int tickSamples;
@@ -57,6 +58,7 @@ final class GameCollector implements LocalServer.Listener {
 	private long lastPlayerAt;
 	private long lastInventoryAt;
 	private volatile String worldLabel = "";
+	private volatile String currentWorldKey = "";
 
 	GameCollector(ModConfig config) {
 		this.config = config;
@@ -89,16 +91,26 @@ final class GameCollector implements LocalServer.Listener {
 
 	@Override
 	public void onRequestSync(LocalServer.ClientSession session, int flags) {
-		int wanted = flags & (Protocol.SYNC_WORLD | Protocol.SYNC_PLAYER | Protocol.SYNC_INVENTORY);
-		if (wanted == 0) {
-			wanted = Protocol.SYNC_PLAYER;
+		if ((flags & Protocol.SYNC_MAP) != 0) {
+			map.onRequestMap(session);
 		}
-		pending.add(new PendingSync(session, wanted));
+		int wanted = flags & (Protocol.SYNC_WORLD | Protocol.SYNC_PLAYER | Protocol.SYNC_INVENTORY);
+		if (wanted != 0 || (flags & Protocol.SYNC_MAP) == 0) {
+			if (wanted == 0) {
+				wanted = Protocol.SYNC_PLAYER;
+			}
+			pending.add(new PendingSync(session, wanted));
+		}
 	}
 
 	@Override
 	public void onSessionClosed(LocalServer.ClientSession session) {
 		pending.removeIf(p -> p.session() == session);
+		map.onSessionClosed(session);
+	}
+
+	ChunkExtractor mapStats() {
+		return map;
 	}
 
 	// ------------------------------------------------------------ mesure de coût
@@ -210,6 +222,9 @@ final class GameCollector implements LocalServer.Listener {
 		if (now - lastInventoryAt >= INVENTORY_POLL_MS) {
 			pollInventory(sessions, player);
 			lastInventoryAt = now;
+		}
+		if (config.mapStreaming == 1) {
+			map.tick(level, player, sessions, server, currentWorldKey, level.dimension().identifier().toString());
 		}
 	}
 
@@ -369,8 +384,20 @@ final class GameCollector implements LocalServer.Listener {
 			// difficulté indisponible : normale par défaut
 		}
 		worldLabel = worldName + " · " + dimension;
+		currentWorldKey = worldKey;
+		long seed = 0L;
+		if (mc.hasSingleplayerServer()) {
+			try {
+				IntegratedServer integrated = mc.getSingleplayerServer();
+				if (integrated != null && integrated.overworld() != null) {
+					seed = integrated.overworld().getSeed();
+				}
+			} catch (Throwable ignored) {
+				// graine indisponible
+			}
+		}
 		return new Messages.WorldState(worldKey, worldName, serverAddress, dimension, dayTime, gameTime, biome, flags,
-				difficulty, level.getSeaLevel());
+				difficulty, level.getSeaLevel(), seed);
 	}
 
 	private static Messages.PlayerState buildPlayer(LocalPlayer player) {

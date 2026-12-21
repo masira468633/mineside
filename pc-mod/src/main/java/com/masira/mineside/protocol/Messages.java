@@ -115,15 +115,95 @@ public final class Messages {
 	// ---------------------------------------------------------------- monde / joueur
 
 	public record WorldState(String worldKey, String worldName, String serverAddress, String dimension,
-			long dayTime, long gameTime, String biome, int flags, int difficulty, int seaLevel) {
+			long dayTime, long gameTime, String biome, int flags, int difficulty, int seaLevel, long seed) {
 		public void encode(PayloadWriter w) {
 			w.writeString(worldKey).writeString(worldName).writeString(serverAddress).writeString(dimension)
-					.writeI64(dayTime).writeI64(gameTime).writeString(biome).writeU8(flags).writeU8(difficulty).writeI32(seaLevel);
+					.writeI64(dayTime).writeI64(gameTime).writeString(biome).writeU8(flags).writeU8(difficulty).writeI32(seaLevel)
+					.writeI64(seed);
 		}
 
 		public static WorldState decode(PayloadReader r) {
-			return new WorldState(r.readString(), r.readString(), r.readString(), r.readString(),
-					r.readI64(), r.readI64(), r.readString(), r.readU8(), r.readU8(), r.readI32());
+			String worldKey = r.readString(), worldName = r.readString(), serverAddress = r.readString(), dimension = r.readString();
+			long dayTime = r.readI64(), gameTime = r.readI64();
+			String biome = r.readString();
+			int flags = r.readU8(), difficulty = r.readU8(), seaLevel = r.readI32();
+			long seed = r.remaining() >= 8 ? r.readI64() : 0L; // champ ajouté en fin de payload (v1)
+			return new WorldState(worldKey, worldName, serverAddress, dimension, dayTime, gameTime, biome, flags, difficulty, seaLevel, seed);
+		}
+	}
+
+	// ---------------------------------------------------------------- carte
+
+	public record PaletteEntry(String blockId, int r, int g, int b, int kindFlags) {
+		public void encode(PayloadWriter w) {
+			w.writeString(blockId).writeU8(r).writeU8(g).writeU8(b).writeU8(kindFlags);
+		}
+
+		public static PaletteEntry decode(PayloadReader r) {
+			return new PaletteEntry(r.readString(), r.readU8(), r.readU8(), r.readU8(), r.readU8());
+		}
+	}
+
+	public record BiomeEntry(String id, int r, int g, int b) {
+		public void encode(PayloadWriter w) {
+			w.writeString(id).writeU8(r).writeU8(g).writeU8(b);
+		}
+
+		public static BiomeEntry decode(PayloadReader r) {
+			return new BiomeEntry(r.readString(), r.readU8(), r.readU8(), r.readU8());
+		}
+	}
+
+	/**
+	 * Chunk de carte : palette de blocs (id + couleur + drapeaux), palette de biomes (id + teinte) et
+	 * 256 colonnes fixes de 6 octets : i16 topY, u16 paletteIndex, u8 biomeIndex, u8 colFlags (ordre z*16+x).
+	 */
+	public record MapChunk(String dimension, int chunkX, int chunkZ, int kind, List<PaletteEntry> palette,
+			List<BiomeEntry> biomes, byte[] columns) {
+		public void encode(PayloadWriter w) {
+			w.writeString(dimension).writeI32(chunkX).writeI32(chunkZ).writeU8(kind);
+			w.writeVarInt(palette.size());
+			for (PaletteEntry e : palette) {
+				e.encode(w);
+			}
+			w.writeVarInt(biomes.size());
+			for (BiomeEntry b : biomes) {
+				b.encode(w);
+			}
+			w.writeRaw(columns);
+		}
+
+		public static MapChunk decode(PayloadReader r) {
+			String dimension = r.readString();
+			int chunkX = r.readI32(), chunkZ = r.readI32(), kind = r.readU8();
+			int paletteLen = r.readVarInt();
+			if (paletteLen < 0 || paletteLen > Protocol.MAP_MAX_PALETTE) {
+				throw new ProtocolException("Palette de chunk invalide: " + paletteLen);
+			}
+			List<PaletteEntry> palette = new ArrayList<>(paletteLen);
+			for (int i = 0; i < paletteLen; i++) {
+				palette.add(PaletteEntry.decode(r));
+			}
+			int biomeLen = r.readVarInt();
+			if (biomeLen < 0 || biomeLen > Protocol.MAP_MAX_BIOMES) {
+				throw new ProtocolException("Palette de biomes invalide: " + biomeLen);
+			}
+			List<BiomeEntry> biomes = new ArrayList<>(biomeLen);
+			for (int i = 0; i < biomeLen; i++) {
+				biomes.add(BiomeEntry.decode(r));
+			}
+			byte[] columns = r.readRaw(Protocol.MAP_COLUMNS * Protocol.MAP_COLUMN_BYTES);
+			return new MapChunk(dimension, chunkX, chunkZ, kind, List.copyOf(palette), List.copyOf(biomes), columns);
+		}
+	}
+
+	public record ChunkUnload(String dimension, int chunkX, int chunkZ) {
+		public void encode(PayloadWriter w) {
+			w.writeString(dimension).writeI32(chunkX).writeI32(chunkZ);
+		}
+
+		public static ChunkUnload decode(PayloadReader r) {
+			return new ChunkUnload(r.readString(), r.readI32(), r.readI32());
 		}
 	}
 

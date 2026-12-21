@@ -48,6 +48,8 @@ final class LocalServer {
 	private static final int MAX_QUEUE = 1024;
 	private static final long PAIRING_WINDOW_MS = 120_000L;
 	private static final int COMPRESS_THRESHOLD = 256;
+	private static final int MAP_COMPRESS_THRESHOLD = 64;
+	private static final int MAP_OUTBOX_LIMIT = 128;
 
 	interface Listener {
 		void onSessionReady(ClientSession session);
@@ -77,6 +79,8 @@ final class LocalServer {
 		volatile boolean ready;
 		volatile Messages.Subscriptions subscriptions = Messages.Subscriptions.defaults();
 		volatile long lastPongMs;
+		/** Chunks carte déjà envoyés à cette session, par dimension (accès concurrents client/lecteur). */
+		final Map<String, java.util.Set<Long>> sentChunks = new java.util.concurrent.ConcurrentHashMap<>();
 		Thread writerThread;
 		Thread readerThread;
 
@@ -295,7 +299,7 @@ final class LocalServer {
 				session.deviceId = hello.deviceId();
 				session.deviceName = hello.deviceName().isBlank() ? "Android" : hello.deviceName();
 				reply(session, Protocol.HELLO_ACK, new Messages.HelloAck(Protocol.VERSION, MineSideClient.MOD_VERSION,
-						"MineSide", isPairingOpen(), Protocol.CAP_INVENTORY));
+						"MineSide", isPairingOpen(), Protocol.CAP_INVENTORY | Protocol.CAP_MAP));
 				session.phase = hello.authMode() == 1 ? Phase.WAIT_AUTH : Phase.WAIT_PAIR;
 				return true;
 			}
@@ -410,6 +414,8 @@ final class LocalServer {
 			case Messages.PlayerState m -> m.encode(w);
 			case Messages.InventoryFull m -> m.encode(w);
 			case Messages.InventorySlot m -> m.encode(w);
+			case Messages.MapChunk m -> m.encode(w);
+			case Messages.ChunkUnload m -> m.encode(w);
 			default -> throw new IllegalArgumentException("Message non encodable: " + message.getClass());
 		}
 		return w.toByteArray();
@@ -434,6 +440,30 @@ final class LocalServer {
 		if (!session.outbox.offer(frame)) {
 			closeSession(session, "file sortante pleine");
 		}
+	}
+
+	/**
+	 * Envoie une trame carte (MAP_CHUNK) sans jamais fermer la session : si la file sortante est trop
+	 * remplie (backpressure), la trame est abandonnée et le chunk sera retenté plus tard.
+	 */
+	boolean sendMap(ClientSession session, int type, byte[] payload) {
+		if (session == null || session.closed.get() || !session.ready) {
+			return false;
+		}
+		if (session.outbox.size() > MAP_OUTBOX_LIMIT) {
+			return false;
+		}
+		byte[] body = payload;
+		int flags = 0;
+		if (payload.length > MAP_COMPRESS_THRESHOLD) {
+			byte[] compressed = FrameCodec.deflate(payload);
+			if (compressed.length < payload.length) {
+				body = compressed;
+				flags = Protocol.FLAG_COMPRESSED;
+			}
+		}
+		Frame frame = new Frame(type, flags, session.outSeq.getAndIncrement(), body);
+		return session.outbox.offer(frame);
 	}
 
 	/** Envoie à toutes les sessions prêtes ; renvoie le nombre de destinataires. */

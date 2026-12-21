@@ -14,6 +14,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -64,6 +65,12 @@ fun ConnectedApp(state: UiState, vm: MineSideViewModel) {
                     icon = { Text("▤", style = MaterialTheme.typography.titleMedium) },
                     label = { Text("Inventaire") },
                 )
+                NavigationBarItem(
+                    selected = tab == 2,
+                    onClick = { tab = 2 },
+                    icon = { Text("🗺", style = MaterialTheme.typography.titleMedium) },
+                    label = { Text("Carte") },
+                )
             }
         },
     ) { padding ->
@@ -84,9 +91,14 @@ fun ConnectedApp(state: UiState, vm: MineSideViewModel) {
             }
             if (tab == 0) {
                 DashboardScreen(state, vm)
-            } else {
+            } else if (tab == 1) {
                 InventoryScreen(state, vm)
+            } else {
+                MapScreen(state, vm)
             }
         }
+    }
+    LaunchedEffect(tab) {
+        vm.setMapActive(tab == 2)
     }
 }

@@ -6,6 +6,10 @@ import android.net.NetworkCapabilities
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.masira.mineside.data.AppPrefs
+import com.masira.mineside.map.ChunkTile
+import com.masira.mineside.map.MapStore
+import com.masira.mineside.map.MapUi
+import com.masira.mineside.map.Waypoint
 import com.masira.mineside.net.Session
 import com.masira.mineside.net.Tls
 import com.masira.mineside.protocol.FrameCodec.Frame
@@ -79,6 +83,7 @@ data class WorldUi(
     val flags: Int,
     val difficulty: Int,
     val seaLevel: Int,
+    val seed: Long = 0L,
 )
 
 data class EffectUi(val id: String, val amplifier: Int, val durationTicks: Int)
@@ -116,8 +121,11 @@ private data class PendingPair(
 
 class MineSideViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = AppPrefs(application)
+    private val mapStore = MapStore(application)
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<UiState> = _state.asStateFlow()
+    private val _mapState = MutableStateFlow(MapUi())
+    val mapState: StateFlow<MapUi> = _mapState.asStateFlow()
 
     private var activeSession: Session? = null
     private var pending: PendingPair? = null
@@ -125,6 +133,9 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
     private var pairJob: Job? = null
     private var loopJob: Job? = null
     private var pingJob: Job? = null
+    private var mapLoadJob: Job? = null
+    private var mapActive = false
+    private var loadedMapKey: Pair<String, String>? = null
 
     private fun initialState(): UiState {
         val transport = if (prefs.lastTransport == Transport.WIFI.storageKey) Transport.WIFI else Transport.USB
@@ -232,6 +243,8 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
 
     fun disconnect() {
         cancelJobsAndClose()
+        mapActive = false
+        _mapState.update { it.copy(live = emptySet()) }
         _state.update { it.copy(status = ConnectionStatus.DISCONNECTED, error = null, notice = "Déconnecté.", rttMs = null, pairingOpen = false, lastDataAtMs = 0L) }
         addLog("Déconnexion demandée")
     }
@@ -251,8 +264,97 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
 
     fun requestSync() {
         if (!_state.value.connected) return
-        send(Protocol.REQUEST_SYNC) { Messages.RequestSync(Protocol.SYNC_WORLD or Protocol.SYNC_PLAYER or Protocol.SYNC_INVENTORY).encode(it) }
+        val flags = Protocol.SYNC_WORLD or Protocol.SYNC_PLAYER or Protocol.SYNC_INVENTORY or
+            (if (mapActive) Protocol.SYNC_MAP else 0)
+        send(Protocol.REQUEST_SYNC) { Messages.RequestSync(flags).encode(it) }
     }
+
+    /** Active/désactive l'abonnement carte (onglet Carte visible) et force le renvoi du rayon. */
+    fun setMapActive(active: Boolean) {
+        if (mapActive == active) return
+        mapActive = active
+        if (!sessionIsReady()) return
+        sendSubscriptions()
+        if (active) {
+            send(Protocol.REQUEST_SYNC) {
+                Messages.RequestSync(Protocol.SYNC_WORLD or Protocol.SYNC_PLAYER or Protocol.SYNC_INVENTORY or Protocol.SYNC_MAP).encode(it)
+            }
+        }
+    }
+
+    private fun sendSubscriptions() {
+        val active = mapActive
+        send(Protocol.SET_SUBSCRIPTIONS) {
+            Messages.Subscriptions(
+                mapEnabled = active,
+                mapRadiusChunks = if (active) MAP_RADIUS_CHUNKS else 0,
+                stateRateHz = 10,
+                eventsEnabled = false,
+                inventoryEnabled = true,
+            ).encode(it)
+        }
+    }
+
+    // ------------------------------------------------------------ waypoints
+
+    fun addWaypoint(x: Double, y: Double, z: Double, name: String, colorArgb: Int, kind: Int = 0) {
+        val world = _state.value.world ?: return
+        val cleanName = name.trim().take(32).ifBlank { "Waypoint" }
+        val worldKey = world.worldKey
+        val dimension = world.dimension
+        viewModelScope.launch(Dispatchers.IO) {
+            val wp = mapStore.addWaypoint(worldKey, dimension, x, y, z, cleanName, colorArgb, kind) ?: return@launch
+            _mapState.update { st ->
+                if (st.worldKey == worldKey && st.dimension == dimension) {
+                    st.copy(waypoints = st.waypoints + wp, revision = st.revision + 1)
+                } else {
+                    st
+                }
+            }
+            addLog("Waypoint « ${wp.name} » ajouté (${oneDecimal(wp.x)}, ${oneDecimal(wp.y)}, ${oneDecimal(wp.z)})")
+        }
+    }
+
+    fun deleteWaypoint(id: Long) {
+        _mapState.update { st ->
+            st.copy(waypoints = st.waypoints.filterNot { it.id == id }, revision = st.revision + 1)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            mapStore.deleteWaypoint(id)
+        }
+    }
+
+    private fun switchMapWorld(worldKey: String, dimension: String) {
+        val key = worldKey to dimension
+        if (loadedMapKey == key && _mapState.value.worldKey == worldKey && _mapState.value.dimension == dimension) return
+        loadedMapKey = key
+        mapLoadJob?.cancel()
+        _mapState.update {
+            it.copy(
+                worldKey = worldKey, dimension = dimension, chunks = emptyMap(), live = emptySet(),
+                waypoints = emptyList(), revision = it.revision + 1,
+            )
+        }
+        if (worldKey.isBlank()) return
+        mapLoadJob = viewModelScope.launch(Dispatchers.IO) {
+            val stored = HashMap<Long, ChunkTile>()
+            for ((chunkKey, payload) in mapStore.loadChunks(worldKey, dimension)) {
+                runCatching { ChunkTile.from(Messages.MapChunk.decode(PayloadReader(payload))) }
+                    .getOrNull()?.let { stored[chunkKey] = it }
+            }
+            val storedWays = mapStore.listWaypoints(worldKey, dimension)
+            _mapState.update { st ->
+                if (st.worldKey != worldKey || st.dimension != dimension) return@update st
+                // Les chunks/waypoints arrivés en direct pendant le chargement priment sur la base.
+                val merged = HashMap(stored)
+                merged.putAll(st.chunks)
+                val ways = (st.waypoints + storedWays).distinctBy { it.id }
+                st.copy(chunks = merged, waypoints = ways, revision = st.revision + 1)
+            }
+        }
+    }
+
+    private fun oneDecimal(v: Double): String = String.format(Locale.ROOT, "%.1f", v)
 
     fun clearError() {
         if (_state.value.error != null) _state.update { it.copy(error = null) }
@@ -391,11 +493,8 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
             )
         }
         addLog("Connecté (TLS 1.3, empreinte ${spkiHex.take(12)}…)")
-        send(Protocol.SET_SUBSCRIPTIONS) {
-            Messages.Subscriptions(
-                mapEnabled = false, mapRadiusChunks = 0, stateRateHz = 10, eventsEnabled = false, inventoryEnabled = true,
-            ).encode(it)
-        }
+        _mapState.update { it.copy(live = emptySet()) }
+        sendSubscriptions()
         requestSync()
         startReadLoop(session)
         startPingLoop(session)
@@ -440,9 +539,11 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         if (activeSession !== session) return
         activeSession = null
         pending = null
+        mapActive = false
         pingJob?.cancel()
         pingJob = null
         session.close()
+        _mapState.update { it.copy(live = emptySet()) }
         _state.update {
             it.copy(
                 status = ConnectionStatus.DISCONNECTED, error = message, notice = null, rttMs = null,
@@ -472,10 +573,14 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                     val w = Messages.WorldState.decode(r)
                     _state.update {
                         it.copy(
-                            world = WorldUi(w.worldKey, w.worldName, w.serverAddress, w.dimension, w.dayTime, w.gameTime, w.biome, w.flags, w.difficulty, w.seaLevel),
+                            world = WorldUi(
+                                w.worldKey, w.worldName, w.serverAddress, w.dimension, w.dayTime, w.gameTime, w.biome,
+                                w.flags, w.difficulty, w.seaLevel, w.seed,
+                            ),
                             lastDataAtMs = System.currentTimeMillis(),
                         )
                     }
+                    switchMapWorld(w.worldKey, w.dimension)
                 }
                 Protocol.PLAYER_STATE -> {
                     val p = Messages.PlayerState.decode(r)
@@ -507,8 +612,36 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                         st.copy(inventory = InventoryUi(delta.syncId, slots), lastDataAtMs = System.currentTimeMillis())
                     }
                 }
-                Protocol.MAP_CHUNK, Protocol.CHUNK_UNLOAD, Protocol.GAME_EVENT -> {
-                    // Carte et événements : P2/P3. Ignorés sans erreur.
+                Protocol.MAP_CHUNK -> {
+                    val mc = Messages.MapChunk.decode(r)
+                    val tile = ChunkTile.from(mc)
+                    val world = _state.value.world
+                    val worldKey = world?.worldKey.orEmpty()
+                    if (worldKey.isNotBlank()) {
+                        mapStore.saveChunk(worldKey, mc.dimension, mc.chunkX, mc.chunkZ, frame.payload)
+                    }
+                    if (mapActive) {
+                        _mapState.update { st ->
+                            if (st.dimension != mc.dimension) return@update st
+                            st.copy(
+                                chunks = st.chunks + (tile.key to tile),
+                                live = st.live + tile.key,
+                                revision = st.revision + 1,
+                            )
+                        }
+                    }
+                }
+                Protocol.CHUNK_UNLOAD -> {
+                    val unload = Messages.ChunkUnload.decode(r)
+                    val key = ChunkTile.keyOf(unload.chunkX, unload.chunkZ)
+                    _mapState.update { st ->
+                        if (st.dimension != unload.dimension || key !in st.live) return@update st
+                        // Le chunk reste dans la carte explorée (base + rendu), seul le flux direct s'arrête.
+                        st.copy(live = st.live - key, revision = st.revision + 1)
+                    }
+                }
+                Protocol.GAME_EVENT -> {
+                    // Événements : P3. Ignorés sans erreur.
                 }
                 Protocol.ERROR -> {
                     val err = Messages.Error.decode(r)
@@ -548,6 +681,7 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         pending = null
         activeSession?.close()
         activeSession = null
+        mapActive = false
         pingJob?.cancel()
         pingJob = null
         loopJob?.cancel()
@@ -567,6 +701,8 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         loopJob = null
         pingJob?.cancel()
         pingJob = null
+        mapLoadJob?.cancel()
+        mapLoadJob = null
         pending?.session?.close()
         pending = null
         activeSession?.close()
@@ -609,10 +745,12 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         cancelJobsAndClose()
+        mapStore.close()
         super.onCleared()
     }
 
     companion object {
         const val APP_VERSION = "0.1.0"
+        const val MAP_RADIUS_CHUNKS = 6
     }
 }

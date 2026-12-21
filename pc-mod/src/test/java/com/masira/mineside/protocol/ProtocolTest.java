@@ -17,7 +17,11 @@ import org.junit.Test;
 import com.masira.mineside.protocol.FrameCodec.Frame;
 import com.masira.mineside.protocol.Messages.Auth;
 import com.masira.mineside.protocol.Messages.AuthOk;
+import com.masira.mineside.protocol.Messages.BiomeEntry;
 import com.masira.mineside.protocol.Messages.Bye;
+import com.masira.mineside.protocol.Messages.ChunkUnload;
+import com.masira.mineside.protocol.Messages.MapChunk;
+import com.masira.mineside.protocol.Messages.PaletteEntry;
 import com.masira.mineside.protocol.Messages.Effect;
 import com.masira.mineside.protocol.Messages.Error;
 import com.masira.mineside.protocol.Messages.Hello;
@@ -161,10 +165,34 @@ public class ProtocolTest {
 	@Test
 	public void stateMessagesRoundTrip() {
 		WorldState world = new WorldState("wk-1", "Monde", "", "minecraft:overworld", 6000L, 123456L,
-				"minecraft:plains", Protocol.WORLD_DAY, 2, 63);
+				"minecraft:plains", Protocol.WORLD_DAY, 2, 63, 123456789L);
 		PayloadWriter w = new PayloadWriter();
 		world.encode(w);
 		assertEquals(world, roundTrip(Protocol.WORLD_STATE, w.toByteArray(), WorldState::decode));
+
+		byte[] columns = new byte[Protocol.MAP_COLUMNS * Protocol.MAP_COLUMN_BYTES];
+		for (int i = 0; i < columns.length; i++) {
+			columns[i] = (byte) (i * 7);
+		}
+		MapChunk mapChunk = new MapChunk("minecraft:overworld", -12, 34, Protocol.MAP_KIND_SURFACE,
+				List.of(new PaletteEntry("minecraft:grass_block", 100, 160, 80, Protocol.MAP_BLOCK_VEGETATION),
+						new PaletteEntry("minecraft:stone", 125, 125, 125, 0)),
+				List.of(new BiomeEntry("minecraft:plains", 143, 191, 106)), columns);
+		w = new PayloadWriter();
+		mapChunk.encode(w);
+		MapChunk decodedChunk = roundTrip(Protocol.MAP_CHUNK, w.toByteArray(), MapChunk::decode);
+		assertEquals("minecraft:overworld", decodedChunk.dimension());
+		assertEquals(-12, decodedChunk.chunkX());
+		assertEquals(34, decodedChunk.chunkZ());
+		assertEquals(Protocol.MAP_KIND_SURFACE, decodedChunk.kind());
+		assertEquals(mapChunk.palette(), decodedChunk.palette());
+		assertEquals(mapChunk.biomes(), decodedChunk.biomes());
+		assertArrayEquals(columns, decodedChunk.columns());
+
+		ChunkUnload unload = new ChunkUnload("minecraft:the_nether", 5, -6);
+		w = new PayloadWriter();
+		unload.encode(w);
+		assertEquals(unload, roundTrip(Protocol.CHUNK_UNLOAD, w.toByteArray(), ChunkUnload::decode));
 
 		List<Effect> effects = List.of(new Effect("minecraft:speed", 1, 200),
 				new Effect("minecraft:night_vision", 0, 6000));
@@ -244,11 +272,16 @@ public class ProtocolTest {
 		assertEquals("010005302e312e3000056465762d310005506978656c00", FrameCodec.hex(w.toByteArray()));
 
 		WorldState world = new WorldState("wk-1", "Monde", "", "minecraft:overworld", 6000L, 123456L,
-				"minecraft:plains", Protocol.WORLD_DAY, 2, 63);
+				"minecraft:plains", Protocol.WORLD_DAY, 2, 63, 123456789L);
 		w = new PayloadWriter();
 		world.encode(w);
 		assertEquals(
-				"0004776b2d3100054d6f6e6465000000136d696e6563726166743a6f766572776f726c640000000000001770000000000001e24000106d696e6563726166743a706c61696e7304020000003f",
+				"0004776b2d3100054d6f6e6465000000136d696e6563726166743a6f766572776f726c640000000000001770000000000001e24000106d696e6563726166743a706c61696e7304020000003f00000000075bcd15",
 				FrameCodec.hex(w.toByteArray()));
+
+		ChunkUnload unload = new ChunkUnload("minecraft:overworld", 1, -2);
+		w = new PayloadWriter();
+		unload.encode(w);
+		assertEquals("00136d696e6563726166743a6f766572776f726c6400000001fffffffe", FrameCodec.hex(w.toByteArray()));
 	}
 }

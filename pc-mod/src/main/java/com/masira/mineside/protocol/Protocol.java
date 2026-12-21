@@ -83,4 +83,20 @@ public final class Protocol {
 	public static final int SLOT_CUSTOM_NAME = 1 << 1;
 
 	public static final int INVENTORY_SLOTS = 41;
+
+	// Carte
+	public static final int MAP_KIND_SURFACE = 0;
+	public static final int MAP_COL_EMPTY = 1;
+	public static final int MAP_COL_UNDERWATER = 1 << 1;
+	public static final int MAP_COL_CAVE = 1 << 2;
+	public static final int MAP_BLOCK_ORE = 1;
+	public static final int MAP_BLOCK_LIQUID = 1 << 1;
+	public static final int MAP_BLOCK_VEGETATION = 1 << 2;
+	public static final int MAP_BLOCK_TRUNK = 1 << 3;
+	public static final int MAP_BLOCK_SNOW_ICE = 1 << 4;
+	public static final int MAP_BLOCK_INTERESTING = 1 << 5;
+	public static final int MAP_COLUMNS = 256;
+	public static final int MAP_COLUMN_BYTES = 6; // i16 topY, u16 paletteIndex, u8 biomeIndex, u8 colFlags
+	public static final int MAP_MAX_PALETTE = 256;
+	public static final int MAP_MAX_BIOMES = 256;
 }

@@ -18,7 +18,7 @@ final class ModConfig {
 	int stateRateHz = 10;
 	boolean allowRemoteChat = false;
 	int mapRadiusChunks = 8;
-	int mapStreaming = 0; // 0 = désactivé (P2), 1 = actif
+	int mapStreaming = 1; // 0 = désactivé, 1 = actif (carte P2)
 
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 

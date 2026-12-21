@@ -86,6 +86,14 @@ public final class PayloadWriter {
 		return this;
 	}
 
+	/** Écrit des octets bruts sans préfixe de longueur (champs fixes, colonnes de chunk). */
+	public PayloadWriter writeRaw(byte[] value) {
+		if (value != null && value.length > 0) {
+			out.write(value, 0, value.length);
+		}
+		return this;
+	}
+
 	public byte[] toByteArray() {
 		return out.toByteArray();
 	}

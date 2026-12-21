@@ -77,6 +77,15 @@ class PayloadReader(private val data: ByteArray) {
         return s
     }
 
+    /** Lit des octets bruts sans préfixe de longueur. */
+    fun readRaw(len: Int): ByteArray {
+        if (len < 0 || len > Protocol.MAX_DECOMPRESSED) throw ProtocolException("Longueur brute invalide: $len")
+        need(len)
+        val out = data.copyOfRange(pos, pos + len)
+        pos += len
+        return out
+    }
+
     fun readBytes(): ByteArray {
         val len = readI32()
         if (len < 0 || len > Protocol.MAX_DECOMPRESSED) throw ProtocolException("Longueur de bytes invalide: $len")

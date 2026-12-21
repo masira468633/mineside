@@ -119,9 +119,32 @@ class ProtocolTest {
     fun stateMessagesRoundTrip() {
         val world = Messages.WorldState(
             "wk-1", "Monde", "", "minecraft:overworld", 6000L, 123456L,
-            "minecraft:plains", Protocol.WORLD_DAY, 2, 63,
+            "minecraft:plains", Protocol.WORLD_DAY, 2, 63, 123456789L,
         )
         assertEquals(world, roundTrip(encode { world.encode(it) }, Messages.WorldState::decode))
+
+        val columns = ByteArray(Protocol.MAP_COLUMNS * Protocol.MAP_COLUMN_BYTES) { i -> (i * 7).toByte() }
+        val mapChunk = Messages.MapChunk(
+            "minecraft:overworld", -12, 34, Protocol.MAP_KIND_SURFACE,
+            listOf(
+                Messages.PaletteEntry("minecraft:grass_block", 100, 160, 80, Protocol.MAP_BLOCK_VEGETATION),
+                Messages.PaletteEntry("minecraft:stone", 125, 125, 125, 0),
+            ),
+            listOf(Messages.BiomeEntry("minecraft:plains", 143, 191, 106)),
+            columns,
+        )
+        val decodedChunk = roundTrip(encode { mapChunk.encode(it) }, Messages.MapChunk::decode)
+        assertEquals(mapChunk, decodedChunk)
+        assertEquals(-12, decodedChunk.chunkX)
+        assertEquals(34, decodedChunk.chunkZ)
+        assertEquals(mapChunk.key, decodedChunk.key)
+        assertEquals(mapChunk.topY(5), decodedChunk.topY(5))
+        assertEquals(mapChunk.paletteIndex(5), decodedChunk.paletteIndex(5))
+        assertEquals(mapChunk.biomeIndex(5), decodedChunk.biomeIndex(5))
+        assertEquals(mapChunk.colFlags(5), decodedChunk.colFlags(5))
+
+        val unload = Messages.ChunkUnload("minecraft:the_nether", 5, -6)
+        assertEquals(unload, roundTrip(encode { unload.encode(it) }, Messages.ChunkUnload::decode))
 
         val effects = listOf(
             Messages.Effect("minecraft:speed", 1, 200),
@@ -191,12 +214,15 @@ class ProtocolTest {
 
         val world = Messages.WorldState(
             "wk-1", "Monde", "", "minecraft:overworld", 6000L, 123456L,
-            "minecraft:plains", Protocol.WORLD_DAY, 2, 63,
+            "minecraft:plains", Protocol.WORLD_DAY, 2, 63, 123456789L,
         )
         assertEquals(
-            "0004776b2d3100054d6f6e6465000000136d696e6563726166743a6f766572776f726c640000000000001770000000000001e24000106d696e6563726166743a706c61696e7304020000003f",
+            "0004776b2d3100054d6f6e6465000000136d696e6563726166743a6f766572776f726c640000000000001770000000000001e24000106d696e6563726166743a706c61696e7304020000003f00000000075bcd15",
             FrameCodec.hex(encode { world.encode(it) }),
         )
+
+        val unload = Messages.ChunkUnload("minecraft:overworld", 1, -2)
+        assertEquals("00136d696e6563726166743a6f766572776f726c6400000001fffffffe", FrameCodec.hex(encode { unload.encode(it) }))
     }
 
     @Test
