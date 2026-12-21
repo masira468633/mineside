@@ -47,7 +47,12 @@ Objectif : voir l'état du joueur et l'inventaire sur le téléphone, en Wi-Fi *
   - alertes locales (faim basse, durabilité faible, mort, waypoint proche).
 - **Critères** : stats exactes sur un scénario scripté (session de test), recherche de minerai instantanée (< 50 ms sur 1 000 chunks), aucune donnée envoyée hors PC↔téléphone.
 
-## P4 — Personnalisation, polish, publication
+## P4 — Carte seed (biomes réels de la graine), waypoints enrichis, icônes d'entités corrigées (code écrit, tests + builds verts le 2026-12-21 ; validation matériel à faire)
+- **Mod** : `SeedMapService` (thread `mineside-seedmap`) échantillonne la graine avec le vrai générateur (`ServerLevel.getChunkSource().getGenerator().getBiomeSource()` + `randomState().createClimateSampler(...)` → `BiomeSource.createResolver(...)`), cache `NoiseBiomeResolver` par dimension, tuiles 64 quarts (256 blocs) palette ≤ 256 + indices 1 octet/quart, `SEED_MAP_TILE` (`0x19`) / `SEED_MAP_REQUEST` (`0x24`), cap `CAP_SEED_MAP` (bit8), `HELLO_ACK.capabilities` en `u16`, `SEED_MAP_UNAVAILABLE` hors serveur intégré ou dimension inconnue — **fait** (benchmark ~25 ms/tuile 64 à chaud).
+- **Android** : `SeedMapScreen` plein écran (bouton `CARTE SEED` de l'onglet carte) zoom 0,05–8 px/bloc, pan, Surface/Nether/End, marqueur joueur + flèche de suivi, waypoints, réticule + biome sous le centre, légende avec recherche ; tuiles streamées par lots bornés (délai de relance 800 ms, timeout 6 s, dédup mémoire/en vol, 6 max en vol), cache SQLite v4 `seed_tiles` par monde + graine, aperçu atténué des biomes sous la carte explorée ; waypoints : logique pure `WaypointLogic` (filtres/tri/sets/distance/direction) + tests, fiche au toucher (distance + cardinal, centrer/suivre/modifier/partager/supprimer), suivi avec HUD et flèche, création par coordonnées X/Y/Z, création/renommage/suppression de sets (sets vides conservés), boutons SUIVRE/ARRÊTER dans la liste ; icônes d'entités : recadrage corrigé (UV `(u+d, v+d, w, h)` vérifiée sur les textures réelles, têtes 16×16 directes, alias), suppression des ronds d'ombre noirs (épingles waypoint et anneaux clairs d'entités) — **fait**.
+- **Reste à valider sur matériel réel** : exactitude de la carte seed vs le jeu, débit/perf sur plusieurs centaines de tuiles, pan/zoom multi-touch, Nether/End, graine indisponible en multi distant.
+
+## P5 — Personnalisation, polish, publication
 - Tuiles réordonnables/activables, thèmes, tailles, mode paysage, multi-appareils, i18n FR/EN.
 - Réglages du mod en jeu (écran de config ou fichier + commande), statut HUD discret optionnel, journal de diagnostic.
 - Audit perf PC + téléphone (CPU, RAM, batterie), tests de robustesse (déconnexions, changement de dimension, redémarrage du jeu, plusieurs mondes).

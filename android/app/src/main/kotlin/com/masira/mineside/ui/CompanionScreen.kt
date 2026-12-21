@@ -604,28 +604,25 @@ private fun MinimapCanvas(map: MapUi, player: PlayerUi?, modifier: Modifier = Mo
                 }
                 val half = iconPx * (if (boss) 0.9f else 0.75f) * fade
                 if (icon != null) {
-                    drawCircle(Color.Black.copy(alpha = 0.55f), radius = half + 1.5.dp.toPx(), center = pos)
-                    if (isPlayer) {
-                        drawCircle(
-                            Color(0xFF000000.toInt() or e.teamColor),
-                            radius = half + 1.0.dp.toPx(), center = pos,
-                            style = Stroke(1.6.dp.toPx()),
-                        )
-                    }
-                    val sz = (half * 2f).roundToInt().coerceAtLeast(2)
-                    drawImage(
-                        image = icon,
-                        dstOffset = IntOffset((pos.x - half).roundToInt(), (pos.y - half).roundToInt()),
-                        dstSize = IntSize(sz, sz),
-                        alpha = fade,
-                        filterQuality = FilterQuality.None,
+                    drawEntityMarker(
+                        center = pos,
+                        half = half,
+                        icon = icon,
+                        fade = fade,
+                        ringArgb = if (isPlayer) e.teamColor else null,
+                        highlight = false,
+                        fallback = Color(entityColor(e.flags)),
                     )
                 } else {
-                    val baseR = 1.9.dp.toPx()
-                    val r = (if (boss) baseR * 1.5f else baseR) * fade
-                    drawCircle(Color.Black.copy(alpha = 0.65f), radius = r + 1.2.dp.toPx(), center = pos)
-                    drawCircle(Color(entityColor(e.flags)).copy(alpha = fade), radius = r, center = pos)
-                    if (boss) drawCircle(Color.White, radius = r, center = pos, style = Stroke(1.dp.toPx()))
+                    drawEntityMarker(
+                        center = pos,
+                        half = 4.2.dp.toPx() * (if (boss) 1.4f else 1f) * fade,
+                        icon = null,
+                        fade = fade,
+                        ringArgb = null,
+                        highlight = false,
+                        fallback = Color(entityColor(e.flags)),
+                    )
                 }
             }
         }
@@ -634,28 +631,20 @@ private fun MinimapCanvas(map: MapUi, player: PlayerUi?, modifier: Modifier = Mo
         val disabledSets = map.waypointSets.filterNot { it.enabled }.map { it.name }.toSet()
         val waypoints = map.waypoints.filter { it.dimension == map.dimension && it.setName !in disabledSets } +
             map.autoMarks.filter { it.dimension == map.dimension }
-        val dotR = 3.2.dp.toPx()
         for (wp in waypoints) {
             val pos = screenPos(wp.x, wp.z)
             if (pos.x < -12f || pos.y < -12f || pos.x > w + 12f || pos.y > h + 12f) continue
             val icon = if (wp.icon.isNotBlank()) {
                 cachedBitmap("wp:${wp.icon}") { McAssets.waypointIcon(wp.icon) }
             } else null
-            if (icon != null) {
-                val half = 6.dp.toPx()
-                drawCircle(Color(0xAA000000), radius = half + 1.5.dp.toPx(), center = pos)
-                drawCircle(Color(wp.colorArgb), radius = half + 1.5.dp.toPx(), center = pos, style = Stroke(1.4.dp.toPx()))
-                drawImage(
-                    image = icon,
-                    dstOffset = IntOffset((pos.x - half).roundToInt(), (pos.y - half).roundToInt()),
-                    dstSize = IntSize((half * 2).roundToInt().coerceAtLeast(2), (half * 2).roundToInt().coerceAtLeast(2)),
-                    filterQuality = FilterQuality.None,
-                )
-            } else {
-                drawCircle(Color.Black.copy(alpha = 0.5f), radius = dotR + 1.5.dp.toPx(), center = pos)
-                drawCircle(Color(wp.colorArgb), radius = dotR, center = pos)
-                drawCircle(Color.White, radius = dotR, center = pos, style = Stroke(1.dp.toPx()))
-            }
+            drawWaypointPin(
+                center = pos,
+                colorArgb = wp.colorArgb,
+                radius = if (icon != null) 5.5.dp.toPx() else 4.2.dp.toPx(),
+                icon = icon,
+                selected = wp.id == map.selectedWaypointId,
+                tracked = wp.id == map.trackedWaypointId,
+            )
         }
 
         // Cône de vision + marqueur joueur (toujours vers le haut grâce à la rotation).

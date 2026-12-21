@@ -47,7 +47,7 @@ En-tête = **14 octets** : magic `43 53`, `ver=0x01`, `type`, `flags`, `rsvd`, `
 
 1. **TLS** : le téléphone vérifie l'épinglage SPKI s'il existe ; sinon mode appairage (certificat accepté temporairement pour calculer le code).
 2. **C→S `HELLO`** (`0x01`) : `u8 protoMax`, `string appVersion`, `string deviceId` (UUID aléatoire stable de l'app), `string deviceName`, `u8 authMode` (`0` = nouveau terminal, `1` = jeton existant).
-3. **S→C `HELLO_ACK`** (`0x02`) : `u8 proto`, `string modVersion`, `string serverName`, `bool pairingOpen`, `u8 capabilities` (bits : bit0 carte, bit1 inventaire, bit2 événements, bit3 chat, bit4 carte grotte `CAP_MAP_CAVE`, bit5 radar d'entités `CAP_ENTITIES`, bit6 couches Y multiples `CAP_CAVE_LAYERS`, bit7 points automatiques `CAP_AUTO_MARKS`).
+3. **S→C `HELLO_ACK`** (`0x02`) : `u8 proto`, `string modVersion`, `string serverName`, `bool pairingOpen`, `u16 capabilities` (bits : bit0 carte, bit1 inventaire, bit2 événements, bit3 chat, bit4 carte grotte `CAP_MAP_CAVE`, bit5 radar d'entités `CAP_ENTITIES`, bit6 couches Y multiples `CAP_CAVE_LAYERS`, bit7 points automatiques `CAP_AUTO_MARKS`, bit8 carte seed `CAP_SEED_MAP`). Champ passé de `u8` à `u16` little-endian en P4 (octet bas écrit en premier) : un client P3 qui lit un `u8` lit l'octet bas et conserve tous ses caps, puis ignore le reliquat.
 4. **Appairage** (authMode 0) — le PC doit avoir `/mineside pair` actif (fenêtre 120 s) :
    - **C→S `PAIR`** (`0x03`) : `string code` (6 chiffres), `string deviceName`.
    - Le PC vérifie : fenêtre ouverte, code correct, pas de doublon `deviceId`. Il génère un jeton `token` (32 octets aléatoires), stocke `SHA-256(deviceId || 0x00 || token)` (hexadécimal) dans `devices.json`, répond :
@@ -116,6 +116,11 @@ Filtre PC : entités vivantes dans ~64 blocs du joueur, hors joueur local ; joue
 Liste des points automatiques découverts côté mod (mort, lit/ancre de réapparition, portail du Nether, bannière, magnétite) pour une dimension, envoyée après scan (rayon 6 chunks, toutes les 4 s, plafonnée à 256) si le cap `CAP_AUTO_MARKS` est présent.
 `string dimension`, `varint count` (≤ 256), `count × MarkEntry` : `u8 kind` (`1` mort, `2` réapparition, `3` portail, `4` bannière, `5` magnétite), `f64 x`, `f64 y`, `f64 z`, `string name`. Le téléphone les affiche comme waypoints temporaires et persiste les points de mort comme waypoints (`kind=1`, icône `skull`), sans doublon à moins de 1,5 bloc.
 
+### 4.10 `SEED_MAP_TILE` — `0x19`
+Tuile de biomes calculée par le PC depuis la graine réelle du serveur intégré (mêmes classes que le générateur Minecraft : `BiomeSource.createResolver(RandomState.createClimateSampler(...))`). 1 échantillon = 1 quart (4 blocs).
+`i32 requestId`, `string dimension`, `i32 quartX`, `i32 quartZ`, `i32 quartY`, `u16 size` (1–128), `u8 flags` (bit0 `SEED_MAP_UNAVAILABLE`), `varint paletteLen` (≤ 256), `paletteLen × BiomeEntry` (`string id`, `u8 r`, `u8 g`, `u8 b`), puis `size × size` octets d'indices row-major (`z * size + x`) dans la palette.
+Si `SEED_MAP_UNAVAILABLE` : palette vide, aucun octet d'indice (serveur multijoueur distant sans graine, dimension inconnue, mod sans serveur intégré). Le téléphone conserve les tuiles en base (`seed_tiles`, clé monde + graine) et les redemande à la demande ; tuile par défaut 64 quarts (256 blocs), budget PC ~25 ms/tuile.
+
 ## 5. Messages téléphone → PC
 
 ### 5.1 `SET_SUBSCRIPTIONS` — `0x20`
@@ -129,6 +134,9 @@ Options de confort côté PC (ex. afficher un HUD « téléphone connecté »), 
 
 ### 5.4 `SEND_CHAT` — `0x23`
 `string text` (≤ 256 caractères). Le PC transmet le texte dans le chat Minecraft (une ligne, retours remplacés par des espaces) ; l'app envoie le partage de waypoint ou la position du joueur. Aucune commande n'est exécutée.
+
+### 5.5 `SEED_MAP_REQUEST` — `0x24`
+`i32 requestId`, `string dimension`, `i32 quartX`, `i32 quartZ`, `i32 quartY`, `u16 size` (1–128, défaut app 64). Le PC répond par `SEED_MAP_TILE` avec le même `requestId` ; calcul hors thread client (thread `mineside-seedmap`, file FIFO). Une tuile en vol depuis > 6 s est redemandée par le téléphone. Aucune requête n'est envoyée si `CAP_SEED_MAP` est absent ou si la graine vaut `0`.
 
 ## 6. Débits et priorités
 

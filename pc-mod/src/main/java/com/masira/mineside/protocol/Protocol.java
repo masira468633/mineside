@@ -34,12 +34,16 @@ public final class Protocol {
 	public static final int GAME_EVENT = 0x16;
 	public static final int ENTITIES = 0x17;
 	public static final int AUTO_MARKS = 0x18;
+	/** Tuile de biomes de la carte seed (PC -> telephone). */
+	public static final int SEED_MAP_TILE = 0x19;
 
 	// Commandes téléphone -> PC
 	public static final int SET_SUBSCRIPTIONS = 0x20;
 	public static final int REQUEST_SYNC = 0x21;
 	public static final int SET_OPTIONS = 0x22;
 	public static final int SEND_CHAT = 0x23;
+	/** Demande d'une tuile de biomes calculee depuis la graine (carte seed). */
+	public static final int SEED_MAP_REQUEST = 0x24;
 
 	// Codes d'erreur
 	public static final int ERR_PROTOCOL_UNSUPPORTED = 1;
@@ -61,6 +65,8 @@ public final class Protocol {
 	public static final int CAP_ENTITIES = 32;
 	public static final int CAP_CAVE_LAYERS = 64;
 	public static final int CAP_AUTO_MARKS = 128;
+	/** Carte seed : g�n�ration de tuiles de biomes c�t� PC depuis la graine (bit 8). */
+	public static final int CAP_SEED_MAP = 256;
 
 	// Masques REQUEST_SYNC
 	public static final int SYNC_WORLD = 1;
@@ -125,4 +131,11 @@ public final class Protocol {
 	public static final int ENTITY_PLAYER = 1 << 2;
 	public static final int ENTITY_ITEM = 1 << 3;
 	public static final int ENTITY_BOSS = 1 << 4;
+
+	// Carte seed (biomes) : tuile de size x size quarts (1 quart = 4 blocs), indices de palette.
+	public static final int SEED_MAP_MAX_SIZE = 128;
+	public static final int SEED_MAP_DEFAULT_SIZE = 64;
+	/** Drapeau SEED_MAP_TILE : graine indisponible (serveur distant ou dimension inconnue). */
+	public static final int SEED_MAP_UNAVAILABLE = 1;
+	public static final int SEED_MAP_MAX_PALETTE = 256;
 }

@@ -19,11 +19,25 @@ object Messages {
 
     data class HelloAck(val proto: Int, val modVersion: String, val serverName: String, val pairingOpen: Boolean, val capabilities: Int) {
         fun encode(w: PayloadWriter) {
-            w.writeU8(proto).writeString(modVersion).writeString(serverName).writeBool(pairingOpen).writeU8(capabilities)
+            // u16 depuis P4 (CAP_SEED_MAP = bit 8) ; un ancien mod n'envoyait qu'un u8 (repli au d�codage).
+            w.writeU8(proto).writeString(modVersion).writeString(serverName).writeBool(pairingOpen)
+            // u16 little-endian : octet bas d'abord (compat ancien client/mod qui ne lit qu'un u8).
+            .writeU8(capabilities and 0xFF).writeU8((capabilities ushr 8) and 0xFF)
         }
 
         companion object {
-            fun decode(r: PayloadReader) = HelloAck(r.readU8(), r.readString(), r.readString(), r.readBool(), r.readU8())
+            fun decode(r: PayloadReader): HelloAck {
+                val proto = r.readU8()
+                val modVersion = r.readString()
+                val serverName = r.readString()
+                val pairingOpen = r.readBool()
+                val capabilities = if (r.remaining() >= 1) {
+                    val low = r.readU8()
+                    val high = if (r.remaining() >= 1) r.readU8() else 0
+                    low or (high shl 8)
+                } else 0
+                return HelloAck(proto, modVersion, serverName, pairingOpen, capabilities)
+            }
         }
     }
 
@@ -552,6 +566,89 @@ object Messages {
             }
 
             fun defaults() = Subscriptions(false, 0, 10, false, true)
+        }
+    }
+
+    data class SeedMapRequest(val requestId: Int, val dimension: String, val quartX: Int, val quartZ: Int, val quartY: Int, val size: Int) {
+        fun encode(w: PayloadWriter) {
+            w.writeI32(requestId).writeString(dimension).writeI32(quartX).writeI32(quartZ).writeI32(quartY).writeU16(size)
+        }
+
+        companion object {
+            fun decode(r: PayloadReader): SeedMapRequest {
+                val requestId = r.readI32()
+                val dimension = r.readString()
+                val qx = r.readI32()
+                val qz = r.readI32()
+                val qy = r.readI32()
+                val size = r.readU16()
+                if (size < 1 || size > Protocol.SEED_MAP_MAX_SIZE) throw ProtocolException("Taille de tuile seed invalide: $size")
+                if (dimension.isEmpty() || dimension.length > 128) throw ProtocolException("Dimension seed invalide")
+                return SeedMapRequest(requestId, dimension, qx, qz, qy, size)
+            }
+        }
+    }
+
+    data class SeedMapTile(
+        val requestId: Int,
+        val dimension: String,
+        val quartX: Int,
+        val quartZ: Int,
+        val quartY: Int,
+        val size: Int,
+        val flags: Int,
+        val palette: List<BiomeEntry>,
+        val indices: ByteArray,
+    ) {
+        fun encode(w: PayloadWriter) {
+            w.writeI32(requestId).writeString(dimension).writeI32(quartX).writeI32(quartZ).writeI32(quartY)
+                .writeU16(size).writeU8(flags)
+            w.writeVarInt(palette.size)
+            for (b in palette) b.encode(w)
+            w.writeRaw(indices)
+        }
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is SeedMapTile) return false
+            return requestId == other.requestId && dimension == other.dimension && quartX == other.quartX &&
+                quartZ == other.quartZ && quartY == other.quartY && size == other.size && flags == other.flags &&
+                palette == other.palette && indices.contentEquals(other.indices)
+        }
+
+        override fun hashCode(): Int {
+            var result = requestId
+            result = 31 * result + dimension.hashCode()
+            result = 31 * result + quartX
+            result = 31 * result + quartZ
+            result = 31 * result + quartY
+            result = 31 * result + size
+            result = 31 * result + flags
+            result = 31 * result + palette.hashCode()
+            result = 31 * result + indices.contentHashCode()
+            return result
+        }
+
+        companion object {
+            fun decode(r: PayloadReader): SeedMapTile {
+                val requestId = r.readI32()
+                val dimension = r.readString()
+                val qx = r.readI32()
+                val qz = r.readI32()
+                val qy = r.readI32()
+                val size = r.readU16()
+                if (size < 1 || size > Protocol.SEED_MAP_MAX_SIZE) throw ProtocolException("Taille de tuile seed invalide: $size")
+                val flags = r.readU8()
+                val paletteLen = r.readVarInt()
+                if (paletteLen < 0 || paletteLen > Protocol.SEED_MAP_MAX_PALETTE) {
+                    throw ProtocolException("Palette de tuile seed invalide: $paletteLen")
+                }
+                val palette = ArrayList<BiomeEntry>(paletteLen)
+                for (i in 0 until paletteLen) palette.add(BiomeEntry.decode(r))
+                val indexCount = if (flags and Protocol.SEED_MAP_UNAVAILABLE != 0) 0 else size * size
+                val indices = if (indexCount == 0) ByteArray(0) else r.readRaw(indexCount)
+                return SeedMapTile(requestId, dimension, qx, qz, qy, size, flags, palette, indices)
+            }
         }
     }
 

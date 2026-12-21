@@ -27,6 +27,8 @@ import com.masira.mineside.protocol.Messages.EntityExtra;
 import com.masira.mineside.protocol.Messages.MarkEntry;
 import com.masira.mineside.protocol.Messages.MapChunk;
 import com.masira.mineside.protocol.Messages.PaletteEntry;
+import com.masira.mineside.protocol.Messages.SeedMapRequest;
+import com.masira.mineside.protocol.Messages.SeedMapTile;
 import com.masira.mineside.protocol.Messages.SendChat;
 import com.masira.mineside.protocol.Messages.Effect;
 import com.masira.mineside.protocol.Messages.Error;
@@ -285,6 +287,42 @@ public class ProtocolTest {
 			PayloadReader r = new PayloadReader(new byte[] {1, 1, 0, 15, 's', 't', 'o', 'n', 'e', 1, 0, 0, 0, 0, 0, 0, 0});
 			InventoryFull.decode(r);
 			fail("inventaire incomplet accepté");
+		} catch (ProtocolException expected) {
+			// ok
+		}
+	}
+
+	@Test
+	public void seedMapMessagesRoundTrip() {
+		HelloAck ack = new HelloAck(1, "0.1.0", "MineSide", true, Protocol.CAP_MAP | Protocol.CAP_SEED_MAP);
+		PayloadWriter w = new PayloadWriter();
+		ack.encode(w);
+		assertEquals(ack, roundTrip(Protocol.HELLO_ACK, w.toByteArray(), HelloAck::decode));
+
+		SeedMapRequest req = new SeedMapRequest(7, "minecraft:overworld", 16, -8, 16, 4);
+		w = new PayloadWriter();
+		req.encode(w);
+		assertEquals("0000000700136d696e6563726166743a6f766572776f726c6400000010fffffff8000000100004",
+				FrameCodec.hex(w.toByteArray()));
+		assertEquals(req, roundTrip(Protocol.SEED_MAP_REQUEST, w.toByteArray(), SeedMapRequest::decode));
+
+		List<BiomeEntry> palette = List.of(new BiomeEntry("minecraft:plains", 1, 2, 3));
+		SeedMapTile tile = new SeedMapTile(7, "minecraft:overworld", 16, -8, 16, 2, 0, palette,
+				new byte[] {0, 0, 0, 1});
+		w = new PayloadWriter();
+		tile.encode(w);
+		assertEquals(tile, roundTrip(Protocol.SEED_MAP_TILE, w.toByteArray(), SeedMapTile::decode));
+
+		SeedMapTile unavailable = new SeedMapTile(8, "minecraft:overworld", 0, 0, 16, 2,
+				Protocol.SEED_MAP_UNAVAILABLE, List.of(), new byte[0]);
+		w = new PayloadWriter();
+		unavailable.encode(w);
+		assertEquals(unavailable, roundTrip(Protocol.SEED_MAP_TILE, w.toByteArray(), SeedMapTile::decode));
+
+		try {
+			SeedMapRequest.decode(new PayloadReader(FrameCodec.unhex(
+					"0000000100136d696e6563726166743a6f766572776f726c640000000000000000000000000000")));
+			fail("taille de tuile nulle acceptee");
 		} catch (ProtocolException expected) {
 			// ok
 		}

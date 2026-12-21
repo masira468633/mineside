@@ -73,6 +73,10 @@ class AppPrefs(context: Context) {
     var disabledSets: Set<String>
         get() = sp.getStringSet("wp_disabled_sets", emptySet())?.toSet() ?: emptySet()
         set(v) = sp.edit().putStringSet("wp_disabled_sets", v).apply()
+    /** Sets connus même vides (créés dans la gestion des waypoints), en plus de ceux déduits des waypoints. */
+    var knownSets: Set<String>
+        get() = sp.getStringSet("wp_known_sets", emptySet())?.toSet() ?: emptySet()
+        set(v) = sp.edit().putStringSet("wp_known_sets", v).apply()
 
     fun savePairing(newToken: ByteArray, newDeviceId: String, spkiHex: String) {
         pairedDeviceId = newDeviceId

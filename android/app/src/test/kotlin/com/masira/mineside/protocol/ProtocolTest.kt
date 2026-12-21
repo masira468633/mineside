@@ -216,6 +216,35 @@ class ProtocolTest {
     }
 
     @Test
+    fun seedMapMessagesRoundTrip() {
+        val ack = Messages.HelloAck(1, "0.1.0", "MineSide", true, Protocol.CAP_MAP or Protocol.CAP_SEED_MAP)
+        assertEquals(ack, roundTrip(encode { ack.encode(it) }, Messages.HelloAck::decode))
+
+        val req = Messages.SeedMapRequest(7, "minecraft:overworld", 16, -8, 16, 4)
+        val reqBytes = encode { req.encode(it) }
+        assertEquals("0000000700136d696e6563726166743a6f766572776f726c6400000010fffffff8000000100004", FrameCodec.hex(reqBytes))
+        assertEquals(req, roundTrip(reqBytes, Messages.SeedMapRequest::decode))
+
+        val palette = listOf(Messages.BiomeEntry("minecraft:plains", 1, 2, 3))
+        val tile = Messages.SeedMapTile(7, "minecraft:overworld", 16, -8, 16, 2, 0, palette, byteArrayOf(0, 0, 0, 1))
+        assertEquals(tile, roundTrip(encode { tile.encode(it) }, Messages.SeedMapTile::decode))
+
+        val unavailable = Messages.SeedMapTile(
+            8, "minecraft:overworld", 0, 0, 16, 2, Protocol.SEED_MAP_UNAVAILABLE, emptyList(), ByteArray(0),
+        )
+        assertEquals(unavailable, roundTrip(encode { unavailable.encode(it) }, Messages.SeedMapTile::decode))
+
+        try {
+            Messages.SeedMapRequest.decode(PayloadReader(FrameCodec.unhex(
+                "0000000100136d696e6563726166743a6f766572776f726c640000000000000000000000000000",
+            )))
+            fail("taille de tuile nulle acceptee")
+        } catch (expected: ProtocolException) {
+            // ok
+        }
+    }
+
+    @Test
     fun goldenBytesMatchPcMod() {
         // Vecteurs identiques à ProtocolTest.java (mod PC) : tout écart casse l'interopérabilité.
         val hello = Messages.Hello(1, "0.1.0", "dev-1", "Pixel", 0)

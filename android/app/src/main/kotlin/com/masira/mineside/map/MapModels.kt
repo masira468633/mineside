@@ -195,6 +195,95 @@ data class MapAppearance(
     val previewTerrain: Boolean = true,
 )
 
+/** Clé d'une tuile de carte seed (dimension + origine en quarts). */
+data class SeedKey(val dimension: String, val quartX: Int, val quartZ: Int, val quartY: Int)
+
+/**
+ * Tuile de biomes calculée côté PC depuis la graine réelle (1 quart = 4 blocs).
+ * indices = size*size octets row-major (z * size + x) dans palette (<= 256), biomeIds aligné sur palette.
+ */
+class SeedTile(
+    val dimension: String,
+    val quartX: Int,
+    val quartZ: Int,
+    val quartY: Int,
+    val size: Int,
+    val palette: IntArray,
+    val biomeIds: List<String>,
+    val indices: ByteArray,
+) {
+    val key: SeedKey get() = SeedKey(dimension, quartX, quartZ, quartY)
+
+    val blockX: Int get() = quartX * 4
+    val blockZ: Int get() = quartZ * 4
+    val blockSize: Int get() = size * 4
+
+    fun paletteIndexAt(quartLocalX: Int, quartLocalZ: Int): Int {
+        if (size <= 0 || quartLocalX !in 0 until size || quartLocalZ !in 0 until size) return -1
+        val i = quartLocalZ * size + quartLocalX
+        if (i !in indices.indices) return -1
+        return indices[i].toInt() and 0xFF
+    }
+
+    fun biomeIdAt(quartX: Int, quartY: Int, quartZ: Int): String? {
+        if (quartY != this.quartY) return null
+        val ix = quartX - this.quartX
+        val iz = quartZ - this.quartZ
+        val pi = paletteIndexAt(ix, iz)
+        if (pi < 0 || pi >= palette.size) return null
+        return biomeIds.getOrNull(pi)
+    }
+
+    fun colorAt(px: Int, pz: Int): Int {
+        if (size <= 0 || px !in 0 until size || pz !in 0 until size) return EMPTY_COLOR
+        val pi = paletteIndexAt(px, pz)
+        return if (pi in palette.indices) palette[pi] else EMPTY_COLOR
+    }
+
+    /** Bitmap ARGB size x size (un pixel = un quart) sans interpolation. */
+    fun toBitmap(): Bitmap {
+        val n = size.coerceAtLeast(0)
+        val pixels = IntArray(n * n) { i ->
+            val pi = if (i < indices.size) indices[i].toInt() and 0xFF else -1
+            if (pi in palette.indices) palette[pi] else EMPTY_COLOR
+        }
+        return Bitmap.createBitmap(pixels, n.coerceAtLeast(1), n.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SeedTile) return false
+        return dimension == other.dimension && quartX == other.quartX && quartZ == other.quartZ &&
+            quartY == other.quartY && size == other.size && palette.contentEquals(other.palette) &&
+            biomeIds == other.biomeIds && indices.contentEquals(other.indices)
+    }
+
+    override fun hashCode(): Int {
+        var r = dimension.hashCode()
+        r = 31 * r + quartX
+        r = 31 * r + quartZ
+        r = 31 * r + quartY
+        r = 31 * r + size
+        r = 31 * r + palette.contentHashCode()
+        r = 31 * r + biomeIds.hashCode()
+        r = 31 * r + indices.contentHashCode()
+        return r
+    }
+
+    companion object {
+        const val EMPTY_COLOR: Int = 0xFF12151C.toInt()
+
+        fun from(mc: Messages.SeedMapTile): SeedTile {
+            val palette = IntArray(mc.palette.size) { i ->
+                val b = mc.palette[i]
+                (0xFF shl 24) or ((b.r and 0xFF) shl 16) or ((b.g and 0xFF) shl 8) or (b.b and 0xFF)
+            }
+            val ids = mc.palette.map { it.id }
+            return SeedTile(mc.dimension, mc.quartX, mc.quartZ, mc.quartY, mc.size, palette, ids, mc.indices)
+        }
+    }
+}
+
 /** Réglages du radar d'entités. */
 data class RadarSettings(
     val players: Boolean = true,
@@ -237,4 +326,11 @@ data class MapUi(
     /** Statistiques de stockage (base SQLite locale). */
     val storedChunks: Int = 0,
     val storeBytes: Long = 0L,
+    /** Tuiles de carte seed (biomes réels de la graine) chargées en mémoire. */
+    val seedTiles: Map<SeedKey, SeedTile> = emptyMap(),
+    /** Le PC a signalé que la graine n'est pas disponible (multi / mod ancien). */
+    val seedUnavailable: Boolean = false,
+    /** Waypoint actuellement sélectionné (fiche détail) et waypoint suivi (flèche + distance). */
+    val selectedWaypointId: Long? = null,
+    val trackedWaypointId: Long? = null,
 )

@@ -60,6 +60,8 @@ final class LocalServer {
 
 		void onSendChat(ClientSession session, String text);
 
+		void onSeedMapRequest(ClientSession session, Messages.SeedMapRequest request);
+
 		void onSessionClosed(ClientSession session);
 	}
 
@@ -305,7 +307,8 @@ final class LocalServer {
 				reply(session, Protocol.HELLO_ACK, new Messages.HelloAck(Protocol.VERSION, MineSideClient.MOD_VERSION,
 						"MineSide", isPairingOpen(),
 						Protocol.CAP_INVENTORY | Protocol.CAP_MAP | Protocol.CAP_MAP_CAVE | Protocol.CAP_ENTITIES
-								| Protocol.CAP_CHAT | Protocol.CAP_CAVE_LAYERS | Protocol.CAP_AUTO_MARKS));
+								| Protocol.CAP_CHAT | Protocol.CAP_CAVE_LAYERS | Protocol.CAP_AUTO_MARKS
+								| Protocol.CAP_SEED_MAP));
 				session.phase = hello.authMode() == 1 ? Phase.WAIT_AUTH : Phase.WAIT_PAIR;
 				return true;
 			}
@@ -385,6 +388,9 @@ final class LocalServer {
 						Messages.SendChat chat = Messages.SendChat.decode(r);
 						listener.onSendChat(session, chat.text());
 					}
+					case Protocol.SEED_MAP_REQUEST -> {
+						listener.onSeedMapRequest(session, Messages.SeedMapRequest.decode(r));
+					}
 					case Protocol.BYE -> {
 						return false;
 					}
@@ -432,6 +438,7 @@ final class LocalServer {
 			case Messages.ChunkUnload m -> m.encode(w);
 			case Messages.Entities m -> m.encode(w);
 			case Messages.AutoMarks m -> m.encode(w);
+			case Messages.SeedMapTile m -> m.encode(w);
 			case Messages.SendChat m -> m.encode(w);
 			default -> throw new IllegalArgumentException("Message non encodable: " + message.getClass());
 		}

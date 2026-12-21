@@ -69,6 +69,7 @@ object McAssets {
         val namespace = trimmed.substringBefore(':', "minecraft")
         if (namespace != "minecraft") return null
         val path = trimmed.substringAfter(':', trimmed)
+        if (appContext == null) return null
         val key = "icon:$path"
         synchronized(cache) {
             if (cache.containsKey(key)) return cache[key]
@@ -93,31 +94,166 @@ object McAssets {
     fun entityFace(typeId: String): Bitmap? {
         val path = typeId.trim().removePrefix("minecraft:").lowercase(Locale.ROOT)
         if (path.isEmpty()) return null
+        if (appContext == null) return null
         val key = "face:$path"
         synchronized(cache) {
             if (cache.containsKey(key)) return cache[key]
             var found: Bitmap? = null
-            val candidates = ArrayList<String>()
-            candidates += entityTextureCandidates(path)
-            candidates += "special/head_$path.png"
-            for (c in candidates) {
-                val tex = open(c) ?: continue
-                found = if (tex.width >= 16 && tex.height >= 16) {
-                    val crop = Bitmap.createBitmap(tex, 8, 8, 10.coerceAtMost(tex.width - 8), 10.coerceAtMost(tex.height - 8))
-                    val face = Bitmap.createBitmap(crop, 0, 0, 8, 8)
-                    if (crop !== face) crop.recycle()
-                    val scaled = Bitmap.createScaledBitmap(face, 16, 16, false)
-                    if (scaled !== face) face.recycle()
-                    scaled
-                } else {
-                    tex
+            val spec = FACE_SPECS[path]
+            if (spec != null) {
+                val files = listOf(spec.file) + (FACE_ALIAS_FILES[path] ?: emptyList())
+                for (file in files) {
+                    val tex = open(file) ?: continue
+                    // Une tete speciale generee (16x16) est deja un visage pret : ne pas la recadrer avec les UV d'une texture 64x64.
+                    if (file.startsWith("special/head_") && tex.width == 16 && tex.height == 16) {
+                        found = tex
+                    } else {
+                        found = cropFace(tex, spec.x, spec.y, spec.w, spec.h)
+                    }
+                    if (found != null) break
                 }
-                break
+            }
+            if (found == null) {
+                // Tetes speciales generees en 16x16 (player, wither, dragon...) : deja pretes.
+                val head = open("special/head_$path.png")
+                if (head != null) {
+                    found = if (head.width == 16 && head.height == 16) head else cropFace(head, 8, 8, 8, 8)
+                }
+            }
+            if (found == null) {
+                for (c in entityTextureCandidates(path)) {
+                    val tex = open(c) ?: continue
+                    found = if (c.startsWith("special/head_") && tex.width == 16 && tex.height == 16) {
+                        tex
+                    } else {
+                        cropFace(tex, 8, 8, 8, 8)
+                    }
+                    if (found != null) break
+                }
             }
             cache[key] = found
             return found
         }
     }
+
+    /** Recadre le visage (region UV du cube de tete) et le met a l'echelle 16x16 sans lissage. */
+    private fun cropFace(tex: Bitmap, x: Int, y: Int, w: Int, h: Int): Bitmap? {
+        if (w <= 0 || h <= 0 || tex.width < 2 || tex.height < 2) return null
+        // Région entièrement dans la texture, sinon null (laisse tenter l'alias/fallback suivant).
+        if (x < 0 || y < 0 || x + w > tex.width || y + h > tex.height) return null
+        val crop = Bitmap.createBitmap(tex, x, y, w, h)
+        val scaled = Bitmap.createScaledBitmap(crop, 16, 16, false)
+        if (scaled !== crop) crop.recycle()
+        return scaled
+    }
+
+    /** Region UV du visage (x, y, largeur, hauteur) pour chaque entite, d'apres les modeles reels du jar 26.4.1. */
+    private data class FaceSpec(val file: String, val x: Int, val y: Int, val w: Int, val h: Int)
+
+    private val FACE_SPECS: Map<String, FaceSpec> = HashMap<String, FaceSpec>().apply {
+        fun put(path: String, file: String, x: Int, y: Int, w: Int, h: Int) {
+            this[path] = FaceSpec("entity/$file", x, y, w, h)
+        }
+        // Humains / humanoides (cube de tete 8x8x8 a l'origine -> visage en 8,8).
+        put("player", "player/wide/steve.png", 8, 8, 8, 8)
+        put("zombie", "zombie/zombie.png", 8, 8, 8, 8)
+        put("husk", "zombie/husk.png", 8, 8, 8, 8)
+        put("drowned", "zombie/drowned.png", 8, 8, 8, 8)
+        put("frostbite", "zombie/frostbite.png", 8, 8, 8, 8)
+        put("giant", "zombie/zombie.png", 8, 8, 8, 8)
+        put("skeleton", "skeleton/skeleton.png", 8, 8, 8, 8)
+        put("stray", "skeleton/stray.png", 8, 8, 8, 8)
+        put("bogged", "skeleton/bogged.png", 8, 8, 8, 8)
+        put("wither_skeleton", "skeleton/wither_skeleton.png", 8, 8, 8, 8)
+        put("parched", "skeleton/parched.png", 8, 8, 8, 8)
+        put("creeper", "creeper/creeper.png", 8, 8, 8, 8)
+        put("enderman", "enderman/enderman.png", 8, 8, 8, 8)
+        put("blaze", "blaze/blaze.png", 8, 8, 8, 8)
+        put("breeze", "breeze/breeze.png", 8, 8, 8, 8)
+        put("snow_golem", "snow_golem/snow_golem.png", 8, 8, 8, 8)
+        put("allay", "allay/allay.png", 5, 5, 5, 5)
+        put("vex", "illager/vex.png", 5, 5, 5, 5)
+        // Villageois / illagers / golems (tete 8x10).
+        put("villager", "villager/type/plains.png", 8, 8, 8, 10)
+        put("wandering_trader", "wandering_trader/wandering_trader.png", 8, 8, 8, 10)
+        put("evoker", "illager/evoker.png", 8, 8, 8, 10)
+        put("vindicator", "illager/vindicator.png", 8, 8, 8, 10)
+        put("pillager", "illager/pillager.png", 8, 8, 8, 10)
+        put("illusioner", "illager/illusioner.png", 8, 8, 8, 10)
+        put("ravager", "illager/ravager.png", 16, 16, 16, 20)
+        put("witch", "witch/witch.png", 8, 8, 8, 10)
+        put("iron_golem", "iron_golem/iron_golem.png", 8, 8, 8, 10)
+        put("zombie_villager", "zombie_villager/type/plains.png", 8, 8, 8, 8)
+        put("piglin", "piglin/piglin.png", 8, 8, 10, 8)
+        put("piglin_brute", "piglin/piglin_brute.png", 8, 8, 10, 8)
+        put("zombified_piglin", "piglin/zombified_piglin.png", 8, 8, 10, 8)
+        put("copper_golem", "copper_golem/copper_golem.png", 10, 10, 8, 5)
+        put("creaking", "creaking/creaking.png", 6, 6, 6, 10)
+        put("warden", "warden/warden.png", 10, 42, 16, 16)
+        put("guardian", "guardian/guardian.png", 16, 16, 12, 12)
+        put("elder_guardian", "guardian/guardian_elder.png", 16, 16, 12, 12)
+        put("shulker", "shulker/shulker_purple.png", 6, 58, 6, 6)
+        // Animaux de ferme / compagnie.
+        put("cow", "cow/cow_temperate.png", 6, 6, 8, 8)
+        put("mooshroom", "cow/mooshroom_red.png", 6, 6, 8, 8)
+        put("brown_mooshroom", "cow/mooshroom_brown.png", 6, 6, 8, 8)
+        put("sheep", "sheep/sheep.png", 8, 8, 6, 6)
+        put("pig", "pig/pig_temperate.png", 8, 8, 8, 8)
+        put("chicken", "chicken/chicken_temperate.png", 3, 3, 4, 6)
+        put("rabbit", "rabbit/rabbit_brown.png", 5, 21, 5, 5)
+        put("wolf", "wolf/wolf.png", 4, 4, 6, 6)
+        put("cat", "cat/cat_black.png", 4, 4, 7, 5)
+        put("ocelot", "cat/ocelot.png", 4, 4, 7, 5)
+        put("fox", "fox/fox.png", 7, 11, 8, 6)
+        put("panda", "panda/panda.png", 9, 15, 13, 10)
+        put("polar_bear", "bear/polarbear.png", 7, 7, 7, 7)
+        put("llama", "llama/llama_creamy.png", 9, 9, 4, 4)
+        put("trader_llama", "llama/llama_creamy.png", 9, 9, 4, 4)
+        put("camel", "camel/camel.png", 28, 7, 7, 14)
+        put("goat", "goat/goat.png", 44, 56, 5, 7)
+        put("horse", "horse/horse_brown.png", 0, 20, 7, 5)
+        put("donkey", "horse/donkey.png", 0, 20, 7, 5)
+        put("mule", "horse/mule.png", 0, 20, 7, 5)
+        put("zombie_horse", "horse/horse_zombie.png", 0, 20, 7, 5)
+        put("skeleton_horse", "horse/horse_skeleton.png", 0, 20, 7, 5)
+        put("bat", "bat/bat.png", 2, 9, 4, 3)
+        put("parrot", "parrot/parrot_red_blue.png", 4, 4, 2, 3)
+        put("bee", "bee/bee.png", 10, 10, 7, 7)
+        put("armadillo", "armadillo/armadillo.png", 45, 17, 3, 5)
+        put("sniffer", "sniffer/sniffer.png", 8, 26, 11, 18)
+        put("nautilus", "nautilus/nautilus.png", 58, 58, 10, 4)
+        // Creatures du Nether / End / ocean.
+        put("ghast", "ghast/ghast.png", 16, 16, 16, 16)
+        put("happy_ghast", "ghast/happy_ghast.png", 16, 16, 16, 16)
+        put("hoglin", "hoglin/hoglin.png", 80, 20, 14, 6)
+        put("zoglin", "hoglin/zoglin.png", 80, 20, 14, 6)
+        put("strider", "strider/strider.png", 16, 16, 16, 14)
+        put("phantom", "phantom/phantom.png", 5, 5, 7, 3)
+        put("squid", "squid/squid.png", 12, 12, 12, 16)
+        put("glow_squid", "squid/glow_squid.png", 12, 12, 12, 16)
+        put("dolphin", "dolphin/dolphin.png", 6, 6, 8, 7)
+        put("axolotl", "axolotl/axolotl_lucy.png", 5, 6, 8, 5)
+        put("frog", "frog/frog_temperate.png", 9, 22, 7, 3)
+        put("turtle", "turtle/turtle.png", 9, 6, 6, 5)
+        put("ender_dragon", "enderdragon/dragon.png", 128, 46, 16, 16)
+        put("cod", "fish/cod.png", 14, 3, 2, 4)
+        put("salmon", "fish/salmon.png", 25, 3, 2, 4)
+        put("pufferfish", "fish/pufferfish.png", 8, 8, 8, 8)
+        put("tropical_fish", "fish/tropical_a.png", 8, 8, 8, 8)
+    }
+
+    /** Textures de repli par entite (variantes absentes de l'extraction ou nommees autrement). */
+    private val FACE_ALIAS_FILES: Map<String, List<String>> = mapOf(
+        "mooshroom" to listOf("entity/cow/mooshroom_red.png", "entity/cow/cow_temperate.png"),
+        "brown_mooshroom" to listOf("entity/cow/mooshroom_brown.png", "entity/cow/cow_temperate.png"),
+        "trader_llama" to listOf("entity/llama/llama_creamy.png"),
+        "ocelot" to listOf("entity/cat/ocelot.png", "entity/cat/cat_black.png"),
+        "zombie_horse" to listOf("entity/horse/horse_zombie.png", "entity/horse/horse_brown.png"),
+        "skeleton_horse" to listOf("entity/horse/horse_skeleton.png", "entity/horse/horse_brown.png"),
+        "ender_dragon" to listOf("entity/enderdragon/dragon.png"),
+        "player" to listOf("special/head_player.png", "entity/player/wide/steve.png"),
+        "wither" to listOf("special/head_wither.png"),
+    )
 
     private fun entityTextureCandidates(path: String): List<String> {
         val out = ArrayList<String>()

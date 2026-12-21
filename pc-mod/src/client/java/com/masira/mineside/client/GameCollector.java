@@ -75,6 +75,7 @@ final class GameCollector implements LocalServer.Listener {
 	private final ConcurrentLinkedQueue<String> pendingChat = new ConcurrentLinkedQueue<>();
 	private final List<Messages.Slot> sentSlots = new ArrayList<>(SLOT_COUNT);
 	private final ChunkExtractor map = new ChunkExtractor();
+	private final SeedMapService seedMap = new SeedMapService();
 	private final long[] tickNanos = new long[TICK_SAMPLES];
 	private final Map<String, Map<String, Messages.MarkEntry>> autoMarks = new HashMap<>();
 	private final Map<String, Integer> markScanCursors = new HashMap<>();
@@ -169,6 +170,11 @@ final class GameCollector implements LocalServer.Listener {
 	}
 
 	@Override
+	public void onSeedMapRequest(LocalServer.ClientSession session, Messages.SeedMapRequest request) {
+		seedMap.submit(server, session, request);
+	}
+
+	@Override
 	public void onSessionClosed(LocalServer.ClientSession session) {
 		pending.removeIf(p -> p.session() == session);
 		map.onSessionClosed(session);
@@ -224,6 +230,8 @@ final class GameCollector implements LocalServer.Listener {
 		if (server == null || !server.isRunning()) {
 			return;
 		}
+		// Carte seed : les demandes en attente sont resolues ici (thread client) puis calculees hors tick.
+		seedMap.tick(mc);
 		LocalPlayer player = mc.player;
 		ClientLevel level = mc.level;
 		if (player == null || level == null) {

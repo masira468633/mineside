@@ -30,12 +30,14 @@ object Protocol {
     const val GAME_EVENT = 0x16
     const val ENTITIES = 0x17
     const val AUTO_MARKS = 0x18
+    const val SEED_MAP_TILE = 0x19
 
     // Commandes téléphone -> PC
     const val SET_SUBSCRIPTIONS = 0x20
     const val REQUEST_SYNC = 0x21
     const val SET_OPTIONS = 0x22
     const val SEND_CHAT = 0x23
+    const val SEED_MAP_REQUEST = 0x24
 
     // Codes d'erreur
     const val ERR_PROTOCOL_UNSUPPORTED = 1
@@ -57,6 +59,7 @@ object Protocol {
     const val CAP_ENTITIES = 32
     const val CAP_CAVE_LAYERS = 64
     const val CAP_AUTO_MARKS = 128
+    const val CAP_SEED_MAP = 256
 
     // Masques REQUEST_SYNC
     const val SYNC_WORLD = 1
@@ -121,6 +124,12 @@ object Protocol {
     const val ENTITY_PLAYER = 1 shl 2
     const val ENTITY_ITEM = 1 shl 3
     const val ENTITY_BOSS = 1 shl 4
+
+    // Carte seed (biomes) : tuile size x size quarts (1 quart = 4 blocs), indices de palette.
+    const val SEED_MAP_MAX_SIZE = 128
+    const val SEED_MAP_DEFAULT_SIZE = 64
+    const val SEED_MAP_UNAVAILABLE = 1
+    const val SEED_MAP_MAX_PALETTE = 256
 
     // Index des slots utiles (vanilla)
     const val SLOT_CRAFT = 0

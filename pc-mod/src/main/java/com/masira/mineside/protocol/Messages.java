@@ -25,11 +25,23 @@ public final class Messages {
 
 	public record HelloAck(int proto, String modVersion, String serverName, boolean pairingOpen, int capabilities) {
 		public void encode(PayloadWriter w) {
-			w.writeU8(proto).writeString(modVersion).writeString(serverName).writeBool(pairingOpen).writeU8(capabilities);
+			// u16 depuis P4 (CAP_SEED_MAP = bit 8) ; un ancien t�l�phone ne lit que l'octet bas et ignore le reste.
+			w.writeU8(proto).writeString(modVersion).writeString(serverName).writeBool(pairingOpen)
+				// u16 little-endian : l'octet bas d'abord pour qu'un ancien client (u8) lise les 8 caps P3.
+				.writeU8(capabilities & 0xFF).writeU8((capabilities >>> 8) & 0xFF);
 		}
 
 		public static HelloAck decode(PayloadReader r) {
-			return new HelloAck(r.readU8(), r.readString(), r.readString(), r.readBool(), r.readU8());
+			int proto = r.readU8();
+			String modVersion = r.readString(), serverName = r.readString();
+			boolean pairingOpen = r.readBool();
+			int capabilities = 0;
+		if (r.remaining() >= 1) {
+			int low = r.readU8();
+			int high = r.remaining() >= 1 ? r.readU8() : 0;
+			capabilities = low | (high << 8);
+		}
+			return new HelloAck(proto, modVersion, serverName, pairingOpen, capabilities);
 		}
 	}
 
@@ -492,6 +504,88 @@ public final class Messages {
 		public static Subscriptions defaults() {
 			return new Subscriptions(false, 0, 10, false, true, Protocol.MAP_KIND_SURFACE, false,
 					Protocol.MAP_Y_AUTO);
+		}
+	}
+
+	/** Demande de tuile de carte seed (t�l�phone -> PC) : origines en quarts, taille en quarts. */
+	public record SeedMapRequest(int requestId, String dimension, int quartX, int quartZ, int quartY, int size) {
+		public void encode(PayloadWriter w) {
+			w.writeI32(requestId).writeString(dimension).writeI32(quartX).writeI32(quartZ).writeI32(quartY)
+					.writeU16(size);
+		}
+
+		public static SeedMapRequest decode(PayloadReader r) {
+			int requestId = r.readI32();
+			String dimension = r.readString();
+			int qx = r.readI32(), qz = r.readI32(), qy = r.readI32();
+			int size = r.readU16();
+			if (size < 1 || size > Protocol.SEED_MAP_MAX_SIZE) {
+				throw new ProtocolException("Taille de tuile seed invalide: " + size);
+			}
+			if (dimension.isEmpty() || dimension.length() > 128) {
+				throw new ProtocolException("Dimension seed invalide");
+			}
+			return new SeedMapRequest(requestId, dimension, qx, qz, qy, size);
+		}
+	}
+
+	/**
+	 * Tuile de biomes de la carte seed (PC -> t�l�phone) : palette de biomes color�s et indices
+	 * (1 octet par quart, ordre z*size+x). Si flags bit0 (SEED_MAP_UNAVAILABLE) : palette et indices vides.
+	 */
+	public record SeedMapTile(int requestId, String dimension, int quartX, int quartZ, int quartY, int size,
+			int flags, List<BiomeEntry> palette, byte[] indices) {
+		public void encode(PayloadWriter w) {
+			w.writeI32(requestId).writeString(dimension).writeI32(quartX).writeI32(quartZ).writeI32(quartY)
+					.writeU16(size).writeU8(flags);
+			w.writeVarInt(palette.size());
+			for (BiomeEntry b : palette) {
+				b.encode(w);
+			}
+			w.writeRaw(indices);
+		}
+
+		public static SeedMapTile decode(PayloadReader r) {
+			int requestId = r.readI32();
+			String dimension = r.readString();
+			int qx = r.readI32(), qz = r.readI32(), qy = r.readI32();
+			int size = r.readU16();
+			if (size < 1 || size > Protocol.SEED_MAP_MAX_SIZE) {
+				throw new ProtocolException("Taille de tuile seed invalide: " + size);
+			}
+			int flags = r.readU8();
+			int paletteLen = r.readVarInt();
+			if (paletteLen < 0 || paletteLen > Protocol.SEED_MAP_MAX_PALETTE) {
+				throw new ProtocolException("Palette de tuile seed invalide: " + paletteLen);
+			}
+			List<BiomeEntry> palette = new ArrayList<>(paletteLen);
+			for (int i = 0; i < paletteLen; i++) {
+				palette.add(BiomeEntry.decode(r));
+			}
+			int indexCount = (flags & Protocol.SEED_MAP_UNAVAILABLE) != 0 ? 0 : size * size;
+			byte[] indices = indexCount == 0 ? new byte[0] : r.readRaw(indexCount);
+			return new SeedMapTile(requestId, dimension, qx, qz, qy, size, flags, List.copyOf(palette), indices);
+		}
+
+		@Override
+		public boolean equals(Object o) {
+			if (this == o) {
+				return true;
+			}
+			if (!(o instanceof SeedMapTile that)) {
+				return false;
+			}
+			return requestId == that.requestId && size == that.size && flags == that.flags
+					&& quartX == that.quartX && quartZ == that.quartZ && quartY == that.quartY
+					&& java.util.Objects.equals(dimension, that.dimension)
+					&& java.util.Objects.equals(palette, that.palette)
+					&& java.util.Arrays.equals(indices, that.indices);
+		}
+
+		@Override
+		public int hashCode() {
+			int h = java.util.Objects.hash(requestId, dimension, quartX, quartZ, quartY, size, flags, palette);
+			return 31 * h + java.util.Arrays.hashCode(indices);
 		}
 	}
 

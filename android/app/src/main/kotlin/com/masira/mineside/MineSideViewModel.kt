@@ -12,7 +12,10 @@ import com.masira.mineside.map.MapAppearance
 import com.masira.mineside.map.MapStore
 import com.masira.mineside.map.MapUi
 import com.masira.mineside.map.RadarSettings
+import com.masira.mineside.map.SeedKey
+import com.masira.mineside.map.SeedTile
 import com.masira.mineside.map.Waypoint
+import com.masira.mineside.map.WaypointLogic
 import com.masira.mineside.map.WaypointSet
 import com.masira.mineside.net.Session
 import com.masira.mineside.net.Tls
@@ -27,6 +30,7 @@ import java.io.EOFException
 import java.io.File
 import java.io.IOException
 import kotlin.math.abs
+import kotlin.math.floor
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.ConnectException
@@ -151,6 +155,15 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
     private var entitiesActive = true
     private var loadedMapKey: String? = null
     private var loadSeq = 0L
+    // Carte seed : demandes en vol (requestId -> clé + instant), dimensions déjà relues de SQLite.
+    private val seedLock = Any()
+    private var loadedSeedTag = ""
+    private var seedNextRequestId = 1
+    private val seedPending = HashMap<Int, Pair<SeedKey, Long>>()
+    private val seedLoadedDims = HashSet<String>()
+    // Réponses SEED_MAP_UNAVAILABLE consécutives : au-delà de 3, on affiche l'indisponibilité réelle
+    // (un échec isolé peut être transitoire : serveur intégré pas prêt, exception de calcul).
+    private var seedUnavailableStreak = 0
 
     init {
         // Précharge la police, les icônes et les noms français Minecraft hors thread principal.
@@ -432,25 +445,36 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun buildSets(ways: List<Waypoint>, existing: List<WaypointSet>): List<WaypointSet> {
-        val disabled = prefs.disabledSets
-        val prev = existing.associate { it.name to it.enabled }
-        val names = LinkedHashSet<String>()
-        names.add("default")
-        existing.forEach { names.add(it.name) }
-        ways.forEach { if (it.setName.isNotBlank()) names.add(it.setName) }
-        return names.map { name -> WaypointSet(name, prev[name] ?: (name !in disabled)) }
-    }
+    private fun buildSets(ways: List<Waypoint>, existing: List<WaypointSet>): List<WaypointSet> =
+        WaypointLogic.mergeSets(ways, existing, prefs.knownSets, prefs.disabledSets)
 
     private fun reloadLayer(force: Boolean = false) {
         val cur = _mapState.value
         val world = _state.value.world
         val wKey = world?.worldKey.orEmpty()
+        val wSeed = world?.seed ?: 0L
         val dim = world?.dimension ?: cur.dimension
+        val seedTag = "$wKey|$wSeed"
+        val seedChanged = seedTag != loadedSeedTag
+        if (seedChanged) {
+            loadedSeedTag = seedTag
+            synchronized(seedLock) {
+                seedPending.clear()
+                seedLoadedDims.clear()
+                seedUnavailableStreak = 0
+            }
+            _mapState.update {
+                it.copy(
+                    seedTiles = emptyMap(),
+                    seedUnavailable = wKey.isNotBlank() && wSeed == 0L,
+                    revision = it.revision + 1,
+                )
+            }
+        }
         val (kind, y) = computeLayer(cur.requestedMode, cur.mapY, _state.value.player)
         val layerKey = "$wKey|$dim|$kind|$y"
         val worldChanged = wKey != cur.worldKey || dim != cur.dimension
-        if (!force && !worldChanged && layerKey == loadedMapKey && cur.mode == kind && cur.sliceY == y) return
+        if (!force && !worldChanged && !seedChanged && layerKey == loadedMapKey && cur.mode == kind && cur.sliceY == y) return
         loadedMapKey = layerKey
         val seq = ++loadSeq
         _mapState.update { st ->
@@ -461,6 +485,8 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                 autoMarks = if (worldChanged) emptyList() else st.autoMarks,
                 waypointSets = if (worldChanged) emptyList() else st.waypointSets,
                 deletedWaypoint = if (worldChanged) null else st.deletedWaypoint,
+                selectedWaypointId = if (worldChanged) null else st.selectedWaypointId,
+                trackedWaypointId = if (worldChanged) null else st.trackedWaypointId,
                 revision = st.revision + 1,
             )
         }
@@ -473,16 +499,144 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                     .getOrNull()?.let { stored[chunkKey] = it }
             }
             val storedWays = mapStore.listWaypoints(wKey, dim)
+            val storedSeed = if (wSeed != 0L) {
+                synchronized(seedLock) { seedLoadedDims.add(seedLoadTag(wKey, wSeed, dim)) }
+                mapStore.loadSeedTiles(wKey, wSeed, dim)
+            } else {
+                emptyList()
+            }
             val stats = mapStore.stats()
             _mapState.update { st ->
                 if (seq != loadSeq) return@update st
                 val merged = HashMap(stored)
                 merged.putAll(st.chunks)
                 val ways = (st.waypoints + storedWays).distinctBy { it.id }
+                val mergedSeed = if (storedSeed.isEmpty()) st.seedTiles else {
+                    val m = HashMap(st.seedTiles)
+                    storedSeed.forEach { m[it.key] = it }
+                    m
+                }
                 st.copy(
                     chunks = merged, waypoints = ways, waypointSets = buildSets(ways, st.waypointSets),
-                    storedChunks = stats.first, storeBytes = stats.second, revision = st.revision + 1,
+                    storedChunks = stats.first, storeBytes = stats.second,
+                    seedTiles = mergedSeed, revision = st.revision + 1,
                 )
+            }
+        }
+    }
+
+    private fun seedLoadTag(worldKey: String, seed: Long, dimension: String): String = "$worldKey|$seed|$dimension"
+
+    /** Charge une fois depuis SQLite les tuiles seed stockées pour une dimension (ex. Nether/End ouverts dans la carte seed). */
+    private fun ensureSeedStoredLoaded(dimension: String) {
+        val world = _state.value.world ?: return
+        val wKey = world.worldKey
+        val wSeed = world.seed
+        if (wKey.isBlank() || wSeed == 0L) return
+        val tag = seedLoadTag(wKey, wSeed, dimension)
+        synchronized(seedLock) {
+            if (!seedLoadedDims.add(tag)) return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val loaded = mapStore.loadSeedTiles(wKey, wSeed, dimension)
+            if (loaded.isEmpty()) return@launch
+            _mapState.update { st ->
+                val w = _state.value.world
+                if (w?.worldKey != wKey || w.seed != wSeed) return@update st
+                val merged = HashMap(st.seedTiles)
+                loaded.forEach { merged[it.key] = it }
+                st.copy(seedTiles = merged, revision = st.revision + 1)
+            }
+        }
+    }
+
+    /**
+     * Demande au PC les tuiles de biomes réelles (64 quarts = 256 blocs) couvrant la zone visible.
+     * Les tuiles déjà en mémoire/base ou en cours de calcul sont ignorées ; limité aux plus proches du centre.
+     */
+    fun ensureSeedTiles(
+        dimension: String,
+        minBlockX: Double,
+        minBlockZ: Double,
+        maxBlockX: Double,
+        maxBlockZ: Double,
+        quartY: Int = SEED_MAP_QUART_Y,
+    ) {
+        val stateNow = _state.value
+        val world = stateNow.world ?: return
+        if (dimension.isBlank()) return
+        if (world.seed == 0L) {
+            if (!_mapState.value.seedUnavailable) {
+                _mapState.update { it.copy(seedUnavailable = true, revision = it.revision + 1) }
+            }
+            return
+        }
+        if (_mapState.value.seedUnavailable) return
+        if (!sessionIsReady()) return
+        if ((stateNow.capabilities and Protocol.CAP_SEED_MAP) == 0) return
+        ensureSeedStoredLoaded(dimension)
+        val size = Protocol.SEED_MAP_DEFAULT_SIZE
+        val tileBlocks = size * 4
+        val x0 = minOf(minBlockX, maxBlockX)
+        val x1 = maxOf(minBlockX, maxBlockX)
+        val z0 = minOf(minBlockZ, maxBlockZ)
+        val z1 = maxOf(minBlockZ, maxBlockZ)
+        val centerX = (x0 + x1) / 2.0
+        val centerZ = (z0 + z1) / 2.0
+        val ctx = floor(centerX / tileBlocks).toInt()
+        val ctz = floor(centerZ / tileBlocks).toInt()
+        val txMin = maxOf(floor(x0 / tileBlocks).toInt(), ctx - SEED_MAX_SCAN_RADIUS)
+        val txMax = minOf(floor(x1 / tileBlocks).toInt(), ctx + SEED_MAX_SCAN_RADIUS)
+        val tzMin = maxOf(floor(z0 / tileBlocks).toInt(), ctz - SEED_MAX_SCAN_RADIUS)
+        val tzMax = minOf(floor(z1 / tileBlocks).toInt(), ctz + SEED_MAX_SCAN_RADIUS)
+        if (txMin > txMax || tzMin > tzMax) return
+        val tiles = _mapState.value.seedTiles
+        val now = System.currentTimeMillis()
+        val batch = ArrayList<Pair<Int, SeedKey>>()
+        synchronized(seedLock) {
+            val it = seedPending.entries.iterator()
+            while (it.hasNext()) {
+                val e = it.next()
+                if (now - e.value.second > SEED_REQUEST_TIMEOUT_MS) it.remove()
+            }
+            val pendingKeys = HashSet<SeedKey>()
+            seedPending.values.forEach { pendingKeys.add(it.first) }
+            val candidates = ArrayList<SeedKey>()
+            for (tz in tzMin..tzMax) {
+                for (tx in txMin..txMax) {
+                    val key = SeedKey(dimension, tx * size, tz * size, quartY)
+                    if (key in tiles || key in pendingKeys) continue
+                    candidates.add(key)
+                }
+            }
+            candidates.sortBy { k ->
+                val dx = (k.quartX * 4 + tileBlocks / 2.0) - centerX
+                val dz = (k.quartZ * 4 + tileBlocks / 2.0) - centerZ
+                dx * dx + dz * dz
+            }
+            val budget = (SEED_MAX_IN_FLIGHT - seedPending.size)
+                .coerceAtLeast(0)
+                .coerceAtMost(SEED_REQUESTS_PER_CALL)
+            for (i in 0 until minOf(budget, candidates.size)) {
+                val key = candidates[i]
+                val rid = seedNextRequestId++
+                seedPending[rid] = key to now
+                batch.add(rid to key)
+            }
+        }
+        if (batch.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            for ((rid, key) in batch) {
+                if (!sessionIsReady()) {
+                    synchronized(seedLock) { seedPending.remove(rid) }
+                    continue
+                }
+                send(Protocol.SEED_MAP_REQUEST) { w ->
+                    Messages.SeedMapRequest(rid, key.dimension, key.quartX, key.quartZ, key.quartY, size).encode(w)
+                }
+                if (!sessionIsReady()) {
+                    synchronized(seedLock) { seedPending.remove(rid) }
+                }
             }
         }
     }
@@ -498,7 +652,14 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         }
         if (hits.isEmpty()) return
         val ids = hits.map { it.id }.toSet()
-        _mapState.update { it.copy(waypoints = it.waypoints.filterNot { w -> w.id in ids }, revision = it.revision + 1) }
+        _mapState.update {
+            it.copy(
+                waypoints = it.waypoints.filterNot { w -> w.id in ids },
+                selectedWaypointId = it.selectedWaypointId?.takeUnless { id -> id in ids },
+                trackedWaypointId = it.trackedWaypointId?.takeUnless { id -> id in ids },
+                revision = it.revision + 1,
+            )
+        }
         viewModelScope.launch(Dispatchers.IO) { ids.forEach { mapStore.deleteWaypoint(it) } }
         val first = hits.first()
         addLog("Waypoint atteint : ${first.name}")
@@ -552,6 +713,7 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         val world = _state.value.world ?: return
         val cleanName = name.trim().take(32).ifBlank { "Waypoint" }
         val cleanSet = setName.trim().ifBlank { "default" }.take(24)
+        if (cleanSet !in prefs.knownSets) prefs.knownSets = prefs.knownSets + cleanSet
         val worldKey = world.worldKey
         val dimension = world.dimension
         viewModelScope.launch(Dispatchers.IO) {
@@ -575,10 +737,15 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun updateWaypoint(wp: Waypoint) {
+        if (wp.setName.isNotBlank() && wp.setName !in prefs.knownSets) prefs.knownSets = prefs.knownSets + wp.setName
         _mapState.update { st ->
             if (st.worldKey != wp.worldKey || st.dimension != wp.dimension) return@update st
             val ways = st.waypoints.map { if (it.id == wp.id) wp else it }
-            st.copy(waypoints = ways, waypointSets = buildSets(ways, st.waypointSets), revision = st.revision + 1)
+            st.copy(
+                waypoints = ways, waypointSets = buildSets(ways, st.waypointSets),
+                trackedWaypointId = if (st.trackedWaypointId == wp.id && wp.dimension != st.dimension) null else st.trackedWaypointId,
+                revision = st.revision + 1,
+            )
         }
         viewModelScope.launch(Dispatchers.IO) { mapStore.saveWaypoint(wp) }
     }
@@ -589,6 +756,8 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
             st.copy(
                 waypoints = st.waypoints.filterNot { it.id == id },
                 deletedWaypoint = removed ?: st.deletedWaypoint,
+                selectedWaypointId = if (st.selectedWaypointId == id) null else st.selectedWaypointId,
+                trackedWaypointId = if (st.trackedWaypointId == id) null else st.trackedWaypointId,
                 revision = st.revision + 1,
             )
         }
@@ -638,6 +807,97 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                 revision = st.revision + 1,
             )
         }
+    }
+
+    /** Crée un set vide (nom conservé même sans waypoint). */
+    fun createWaypointSet(name: String) {
+        val clean = name.trim().take(24)
+        if (clean.isBlank() || clean == "default") return
+        val known = prefs.knownSets + clean
+        prefs.knownSets = known
+        _mapState.update { st ->
+            st.copy(
+                waypointSets = WaypointLogic.mergeSets(st.waypoints, st.waypointSets, known, prefs.disabledSets),
+                revision = st.revision + 1,
+            )
+        }
+        addLog("Set « $clean » créé")
+    }
+
+    /** Renomme un set (et tous ses waypoints dans le monde courant, toutes dimensions). */
+    fun renameWaypointSet(oldName: String, newName: String) {
+        val cleanOld = oldName.trim().take(24)
+        val cleanNew = newName.trim().take(24)
+        if (cleanOld.isBlank() || cleanOld == "default" || cleanNew == cleanOld) return
+        // Pas de fusion silencieuse : refuse default et tout set déjà existant.
+        if (cleanNew.isBlank() || cleanNew == "default") return
+        if (prefs.knownSets.contains(cleanNew) || _mapState.value.waypointSets.any { it.name == cleanNew }) return
+        val world = _state.value.world ?: return
+        val worldKey = world.worldKey
+        val st = _mapState.value
+        val enabledOld = st.waypointSets.firstOrNull { it.name == cleanOld }?.enabled ?: true
+        val known = (prefs.knownSets - cleanOld) + cleanNew
+        prefs.knownSets = known
+        val disabled = prefs.disabledSets.toMutableSet()
+        disabled.remove(cleanOld)
+        if (enabledOld) disabled.remove(cleanNew) else disabled.add(cleanNew)
+        prefs.disabledSets = disabled
+        _mapState.update { cur ->
+            val ways = cur.waypoints.map { if (it.setName == cleanOld) it.copy(setName = cleanNew) else it }
+            val base = cur.waypointSets.filterNot { it.name == cleanOld || it.name == cleanNew } +
+                WaypointSet(cleanNew, enabledOld)
+            cur.copy(
+                waypoints = ways,
+                waypointSets = WaypointLogic.mergeSets(ways, base, known, disabled),
+                deletedWaypoint = cur.deletedWaypoint?.let { if (it.setName == cleanOld) it.copy(setName = cleanNew) else it },
+                revision = cur.revision + 1,
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) { mapStore.renameWaypointSet(worldKey, cleanOld, cleanNew) }
+        addLog("Set « $cleanOld » renommé en « $cleanNew »")
+    }
+
+    /** Supprime un set et tous ses waypoints (toutes dimensions du monde courant). */
+    fun deleteWaypointSet(name: String) {
+        val clean = name.trim()
+        if (clean.isBlank() || clean == "default") return
+        val world = _state.value.world ?: return
+        val worldKey = world.worldKey
+        val removedIds = _mapState.value.waypoints.filter { it.setName == clean }.map { it.id }.toSet()
+        prefs.knownSets = prefs.knownSets - clean
+        prefs.disabledSets = prefs.disabledSets - clean
+        _mapState.update { st ->
+            val ways = st.waypoints.filterNot { it.setName == clean }
+            st.copy(
+                waypoints = ways,
+                waypointSets = WaypointLogic.mergeSets(
+                    ways, st.waypointSets.filterNot { it.name == clean }, prefs.knownSets, prefs.disabledSets,
+                ),
+                deletedWaypoint = if (st.deletedWaypoint?.setName == clean) null else st.deletedWaypoint,
+                selectedWaypointId = st.selectedWaypointId?.takeUnless { it in removedIds },
+                trackedWaypointId = st.trackedWaypointId?.takeUnless { it in removedIds },
+                revision = st.revision + 1,
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) { mapStore.deleteWaypointSet(worldKey, clean) }
+        addLog("Set « $clean » supprimé (${removedIds.size} waypoint(s))")
+    }
+
+    /** Sélectionne un waypoint (fiche détail) ou null. */
+    fun selectWaypoint(id: Long?) {
+        val next = id?.takeIf { target -> _mapState.value.waypoints.any { it.id == target } }
+        if (_mapState.value.selectedWaypointId == next) return
+        _mapState.update { it.copy(selectedWaypointId = next, revision = it.revision + 1) }
+    }
+
+    /** Suit un waypoint (flèche + distance) ou arrête le suivi avec null. */
+    fun trackWaypoint(id: Long?) {
+        val next = if (id == null) null else {
+            _mapState.value.waypoints.firstOrNull { it.id == id && it.dimension == _mapState.value.dimension }?.id
+        }
+        if (_mapState.value.trackedWaypointId == next) return
+        _mapState.update { it.copy(trackedWaypointId = next, revision = it.revision + 1) }
+        if (next != null) addLog("Suivi : ${_mapState.value.waypoints.firstOrNull { it.id == next }?.name.orEmpty()}")
     }
 
     /** Exporte les waypoints du monde/dimension courants en JSON (presse-papiers ou fichier). */
@@ -695,6 +955,7 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
             _mapState.update { st ->
                 if (st.worldKey != worldKey || st.dimension != dimension) return@update st
                 val ways = (st.waypoints + parsed).distinctBy { it.id }
+                parsed.forEach { wp -> if (wp.setName.isNotBlank() && wp.setName !in prefs.knownSets) prefs.knownSets = prefs.knownSets + wp.setName }
                 st.copy(waypoints = ways, waypointSets = buildSets(ways, st.waypointSets), revision = st.revision + 1)
             }
             addLog("${parsed.size} waypoint(s) importé(s)")
@@ -725,14 +986,23 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         val worldKey = world.worldKey
         val dimension = world.dimension
         viewModelScope.launch(Dispatchers.IO) {
+            synchronized(seedLock) { seedPending.clear() }
             if (wholeWorld) mapStore.clearWorld(worldKey) else mapStore.clearDimension(worldKey, dimension)
+            synchronized(seedLock) {
+                if (wholeWorld) seedLoadedDims.removeAll { it.startsWith("$worldKey|") }
+                else seedLoadedDims.removeAll { it.startsWith("$worldKey|") && it.endsWith("|$dimension") }
+            }
             val stats = mapStore.stats()
             _mapState.update { st ->
                 if (st.worldKey != worldKey || (!wholeWorld && st.dimension != dimension)) return@update st
                 st.copy(
                     chunks = emptyMap(), live = emptySet(),
                     waypoints = if (wholeWorld) emptyList() else st.waypoints,
+                    waypointSets = if (wholeWorld) buildSets(emptyList(), emptyList()) else st.waypointSets,
                     deletedWaypoint = if (wholeWorld) null else st.deletedWaypoint,
+                    seedTiles = if (wholeWorld) emptyMap() else st.seedTiles.filterValues { it.dimension != dimension },
+                    selectedWaypointId = if (wholeWorld) null else st.selectedWaypointId,
+                    trackedWaypointId = if (wholeWorld) null else st.trackedWaypointId?.takeIf { id -> st.waypoints.any { it.id == id && it.dimension == st.dimension } },
                     storedChunks = stats.first, storeBytes = stats.second,
                     revision = st.revision + 1,
                 )
@@ -767,7 +1037,9 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
             val ok = mapStore.restoreFrom(backupFile())
             if (ok) {
                 loadedMapKey = null
-                reloadLayer(force = true)
+                loadedSeedTag = ""
+                synchronized(seedLock) { seedPending.clear(); seedLoadedDims.clear(); seedUnavailableStreak = 0 }
+                withContext(Dispatchers.Main) { reloadLayer(force = true) }
                 addLog("Carte restaurée depuis la sauvegarde")
                 _state.update { it.copy(notice = "Carte restaurée depuis la sauvegarde") }
             } else {
@@ -956,6 +1228,8 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         }
         addLog("Connecté (TLS 1.3, empreinte ${spkiHex.take(12)}…)")
         loadedMapKey = null
+        loadedSeedTag = ""
+        synchronized(seedLock) { seedPending.clear() }
         _mapState.update { it.copy(live = emptySet(), entities = emptyList(), autoMarks = emptyList()) }
         sendSubscriptions()
         requestSync()
@@ -1007,6 +1281,8 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         pingJob = null
         session.close()
         loadedMapKey = null
+        loadedSeedTag = ""
+        synchronized(seedLock) { seedPending.clear() }
         _mapState.update { it.copy(live = emptySet(), entities = emptyList(), autoMarks = emptyList()) }
         _state.update {
             it.copy(
@@ -1169,6 +1445,33 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                         }
                     }
                 }
+                Protocol.SEED_MAP_TILE -> {
+                    val msg = Messages.SeedMapTile.decode(r)
+                    val expected = synchronized(seedLock) { seedPending.remove(msg.requestId)?.first }
+                    if (expected == null) return
+                    val world = _state.value.world ?: return
+                    if (world.seed == 0L) return
+                    if (msg.flags and Protocol.SEED_MAP_UNAVAILABLE != 0) {
+                        val streak = synchronized(seedLock) { ++seedUnavailableStreak }
+                        if (streak >= 3) {
+                            _mapState.update { it.copy(seedUnavailable = true, revision = it.revision + 1) }
+                            if (streak == 3) {
+                                addLog("Carte seed indisponible : graine inaccessible (multijoueur ou mod ancien)")
+                            }
+                        }
+                        return
+                    }
+                    if (msg.size < 1 || msg.indices.size < msg.size * msg.size) return
+                    if (msg.palette.size > Protocol.SEED_MAP_MAX_PALETTE) return
+                    synchronized(seedLock) { seedUnavailableStreak = 0 }
+                    val tile = SeedTile.from(msg)
+                    _mapState.update { st ->
+                        st.copy(seedTiles = st.seedTiles + (tile.key to tile), seedUnavailable = false, revision = st.revision + 1)
+                    }
+                    viewModelScope.launch(Dispatchers.IO) {
+                        mapStore.saveSeedTile(world.worldKey, world.seed, tile)
+                    }
+                }
                 Protocol.GAME_EVENT -> {
                     // Événements : P3. Ignorés sans erreur.
                 }
@@ -1236,6 +1539,7 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         pending = null
         activeSession?.close()
         activeSession = null
+        synchronized(seedLock) { seedPending.clear() }
     }
 
     private fun addLog(message: String) {
@@ -1281,5 +1585,10 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
     companion object {
         const val APP_VERSION = "0.1.0"
         const val MAP_RADIUS_CHUNKS = 6
+        const val SEED_MAP_QUART_Y = 16
+        const val SEED_MAX_IN_FLIGHT = 6
+        const val SEED_REQUESTS_PER_CALL = 4
+        const val SEED_MAX_SCAN_RADIUS = 8
+        const val SEED_REQUEST_TIMEOUT_MS = 6000L
     }
 }

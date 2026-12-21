@@ -86,6 +86,7 @@ class MapStore(context: Context) {
         try {
             val db = helper.writableDatabase
             db.delete("chunks", "world = ? AND dim = ?", arrayOf(worldKey, dimension))
+            db.delete("seed_tiles", "world = ? AND dim = ?", arrayOf(worldKey, dimension))
             vacuum()
         } catch (_: Exception) {
         }
@@ -95,10 +96,96 @@ class MapStore(context: Context) {
         try {
             val db = helper.writableDatabase
             db.delete("chunks", "world = ?", arrayOf(worldKey))
+            db.delete("seed_tiles", "world = ?", arrayOf(worldKey))
             db.delete("waypoints", "world = ?", arrayOf(worldKey))
             vacuum()
         } catch (_: Exception) {
         }
+    }
+
+    // ------------------------------------------------------------ waypoints : sets
+
+    fun renameWaypointSet(worldKey: String, oldName: String, newName: String) {
+        try {
+            val cv = ContentValues().apply { put("set_name", newName) }
+            helper.writableDatabase.update("waypoints", cv, "world = ? AND set_name = ?", arrayOf(worldKey, oldName))
+        } catch (_: Exception) {
+        }
+    }
+
+    fun deleteWaypointSet(worldKey: String, setName: String) {
+        try {
+            helper.writableDatabase.delete("waypoints", "world = ? AND set_name = ?", arrayOf(worldKey, setName))
+        } catch (_: Exception) {
+        }
+    }
+
+    // ------------------------------------------------------------ carte seed (tuiles de biomes)
+
+    fun saveSeedTile(worldKey: String, worldSeed: Long, tile: SeedTile) {
+        try {
+            val paletteBytes = java.io.ByteArrayOutputStream(tile.palette.size * 4 + 4).use { bos ->
+                java.io.DataOutputStream(bos).use { out ->
+                    out.writeInt(tile.palette.size)
+                    for (c in tile.palette) out.writeInt(c)
+                }
+                bos.toByteArray()
+            }
+            val cv = ContentValues().apply {
+                put("world", worldKey)
+                put("dim", tile.dimension)
+                put("qx", tile.quartX)
+                put("qz", tile.quartZ)
+                put("qy", tile.quartY)
+                put("size", tile.size)
+                put("seed", worldSeed)
+                put("palette", paletteBytes)
+                put("ids", tile.biomeIds.joinToString("\n"))
+                put("indices", tile.indices)
+                put("updated", System.currentTimeMillis())
+            }
+            helper.writableDatabase.insertWithOnConflict("seed_tiles", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun loadSeedTiles(worldKey: String, worldSeed: Long, dimension: String): List<SeedTile> {
+        val out = ArrayList<SeedTile>()
+        try {
+            helper.readableDatabase.query(
+                "seed_tiles",
+                arrayOf("dim", "qx", "qz", "qy", "size", "palette", "ids", "indices"),
+                "world = ? AND seed = ? AND dim = ?",
+                arrayOf(worldKey, worldSeed.toString(), dimension),
+                null, null, "updated ASC",
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val dim = c.getString(0) ?: continue
+                    val qx = c.getInt(1)
+                    val qz = c.getInt(2)
+                    val qy = c.getInt(3)
+                    val size = c.getInt(4)
+                    val paletteBytes = c.getBlob(5) ?: continue
+                    val idsRaw = c.getString(6).orEmpty()
+                    val indices = c.getBlob(7) ?: continue
+                    if (size < 1 || size > Protocol.SEED_MAP_MAX_SIZE) continue
+                    if (indices.size < size * size) continue
+                    val palette = try {
+                        java.io.DataInputStream(paletteBytes.inputStream()).use { inp ->
+                            val n = inp.readInt()
+                            if (n < 0 || n > Protocol.SEED_MAP_MAX_PALETTE) return@use null
+                            IntArray(n) { inp.readInt() }
+                        }
+                    } catch (_: Exception) {
+                        null
+                    } ?: continue
+                    val ids = if (idsRaw.isEmpty()) emptyList() else idsRaw.split('\n')
+                    out.add(SeedTile(dim, qx, qz, qy, size, palette, ids, indices))
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return out
     }
 
     /** Compacte le fichier SQLite (fichiers plus légers après suppression). */
@@ -231,7 +318,7 @@ class MapStore(context: Context) {
         helper.close()
     }
 
-    private class Helper(context: Context) : SQLiteOpenHelper(context, "mineside_map.db", null, 3) {
+    private class Helper(context: Context) : SQLiteOpenHelper(context, "mineside_map.db", null, 4) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE IF NOT EXISTS chunks (" +
@@ -248,6 +335,17 @@ class MapStore(context: Context) {
                     "temporary INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL)",
             )
             db.execSQL("CREATE INDEX IF NOT EXISTS waypoints_world_dim ON waypoints (world, dim)")
+            createSeedTable(db)
+        }
+
+        private fun createSeedTable(db: SQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS seed_tiles (" +
+                    "world TEXT NOT NULL, dim TEXT NOT NULL, qx INTEGER NOT NULL, qz INTEGER NOT NULL, " +
+                    "qy INTEGER NOT NULL, size INTEGER NOT NULL, seed INTEGER NOT NULL, palette BLOB NOT NULL, " +
+                    "ids TEXT NOT NULL, indices BLOB NOT NULL, updated INTEGER NOT NULL, " +
+                    "PRIMARY KEY (world, dim, qx, qz, qy, size))",
+            )
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -297,6 +395,10 @@ class MapStore(context: Context) {
                 )) {
                     runCatching { db.execSQL("ALTER TABLE waypoints ADD COLUMN $col") }
                 }
+            }
+            if (oldVersion < 4) {
+                // Migration v3 -> v4 : cache des tuiles de la carte seed (biomes réels par graine).
+                createSeedTable(db)
             }
         }
     }
