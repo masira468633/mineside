@@ -264,9 +264,11 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
 
     fun requestSync() {
         if (!_state.value.connected) return
-        val flags = Protocol.SYNC_WORLD or Protocol.SYNC_PLAYER or Protocol.SYNC_INVENTORY or
-            (if (mapActive) Protocol.SYNC_MAP else 0)
-        send(Protocol.REQUEST_SYNC) { Messages.RequestSync(flags).encode(it) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val flags = Protocol.SYNC_WORLD or Protocol.SYNC_PLAYER or Protocol.SYNC_INVENTORY or
+                (if (mapActive) Protocol.SYNC_MAP else 0)
+            send(Protocol.REQUEST_SYNC) { Messages.RequestSync(flags).encode(it) }
+        }
     }
 
     /** Active/désactive l'abonnement carte (onglet Carte visible) et force le renvoi du rayon. */
@@ -274,10 +276,14 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         if (mapActive == active) return
         mapActive = active
         if (!sessionIsReady()) return
-        sendSubscriptions()
-        if (active) {
-            send(Protocol.REQUEST_SYNC) {
-                Messages.RequestSync(Protocol.SYNC_WORLD or Protocol.SYNC_PLAYER or Protocol.SYNC_INVENTORY or Protocol.SYNC_MAP).encode(it)
+        // Écriture socket interdit sur le thread principal (NetworkOnMainThreadException) : tout sur IO.
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!sessionIsReady()) return@launch
+            sendSubscriptions()
+            if (mapActive) {
+                send(Protocol.REQUEST_SYNC) {
+                    Messages.RequestSync(Protocol.SYNC_WORLD or Protocol.SYNC_PLAYER or Protocol.SYNC_INVENTORY or Protocol.SYNC_MAP).encode(it)
+                }
             }
         }
     }
