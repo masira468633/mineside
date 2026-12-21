@@ -40,9 +40,14 @@ final class GameCollector implements LocalServer.Listener {
 	private record PendingSync(LocalServer.ClientSession session, int flags) {
 	}
 
+	private static final int TICK_SAMPLES = 1200; // ~60 s à 20 t/t
+
 	private final ModConfig config;
 	private final ConcurrentLinkedQueue<PendingSync> pending = new ConcurrentLinkedQueue<>();
 	private final List<Messages.Slot> sentSlots = new ArrayList<>(SLOT_COUNT);
+	private final long[] tickNanos = new long[TICK_SAMPLES];
+	private int tickIndex;
+	private int tickSamples;
 
 	private LocalServer server;
 	private boolean inGame;
@@ -96,9 +101,49 @@ final class GameCollector implements LocalServer.Listener {
 		pending.removeIf(p -> p.session() == session);
 	}
 
-	// ------------------------------------------------------------ boucle de jeu (thread client)
+	// ------------------------------------------------------------ mesure de coût
 
 	void tick(Minecraft mc) {
+		long start = System.nanoTime();
+		try {
+			tickInternal(mc);
+		} finally {
+			tickNanos[tickIndex] = System.nanoTime() - start;
+			tickIndex = (tickIndex + 1) % TICK_SAMPLES;
+			if (tickSamples < TICK_SAMPLES) {
+				tickSamples++;
+			}
+		}
+	}
+
+	double avgTickMs() {
+		if (tickSamples == 0) {
+			return 0.0;
+		}
+		long sum = 0L;
+		for (int i = 0; i < tickSamples; i++) {
+			sum += tickNanos[i];
+		}
+		return sum / (double) tickSamples / 1_000_000.0;
+	}
+
+	double maxTickMs() {
+		long max = 0L;
+		for (int i = 0; i < tickSamples; i++) {
+			if (tickNanos[i] > max) {
+				max = tickNanos[i];
+			}
+		}
+		return max / 1_000_000.0;
+	}
+
+	int tickSampleCount() {
+		return tickSamples;
+	}
+
+	// ------------------------------------------------------------ boucle de jeu (thread client)
+
+	private void tickInternal(Minecraft mc) {
 		if (server == null || !server.isRunning()) {
 			return;
 		}

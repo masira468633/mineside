@@ -206,6 +206,11 @@ public final class MineSideClient implements ClientModInitializer {
 				"Depuis %d s · %d trame(s) sortie(s) / %s · %d trame(s) entrée(s) / %s",
 				stats.uptimeSeconds(), stats.framesOut(), humanBytes(stats.bytesOut()), stats.framesIn(),
 				humanBytes(stats.bytesIn())), ChatFormatting.WHITE);
+		if (collector != null) {
+			feedback(source, String.format(Locale.ROOT,
+					"Coût thread client : moyenne %.3f ms/tick · pic %.3f ms (sur %d ticks, cible ≤ 1 ms)",
+					collector.avgTickMs(), collector.maxTickMs(), collector.tickSampleCount()), ChatFormatting.WHITE);
+		}
 	}
 
 	private static void commandRevoke(CommandContext<FabricClientCommandSource> ctx) {

@@ -5,14 +5,15 @@ Chaque phase se termine par un livrable testable sur le PC et le téléphone ré
 ## P0 — Cadrage et squelette (fait le 2026-12-20)
 - [x] Dossier `mineside/`, README, architecture, protocole v1 brouillon, roadmap, dépôt Git local.
 - [x] Décisions : **MineSide**, Android 13+ (`minSdk 33`), Wi-Fi + USB dès P1, **Fabric**, MVP tableau de bord + inventaire, SKLauncher.
-- [ ] Installer SKLauncher + Java 25 + instance Fabric 26.4.1 ; JDK 25 et Android SDK (hors code).
+- [x] Installer SKLauncher + Java 25 + instance Fabric 26.4.1 ; JDK 25 et Android SDK (hors code).
 
-## P1 — Prototype de liaison locale + tableau de bord + inventaire
+## P1 — Prototype de liaison locale + tableau de bord + inventaire (fait le 2026-12-21)
 Objectif : voir l'état du joueur et l'inventaire sur le téléphone, en Wi-Fi **et** en USB.
+- **Validé sur matériel réel** (2026-12-21) : Minecraft 26.4.1 + Fabric 0.20.1 (SKLauncher), jar + Fabric API dans `.minecraft\mods`, appairage, tableau de bord et inventaire en Wi-Fi et USB ; coût thread client mesuré par `/mineside stats` (moyenne/pic ms par tick, cible ≤ 1 ms).
 
 - **Mod** `pc-mod/` : Fabric 26.4.1 (Loom 1.20-SNAPSHOT, Gradle 9.9.4, Java 25, sans Yarn), config, `/mineside pair|status|devices|revoke|stats`, serveur TCP + TLS 1.3 avec certificat auto-signé, appairage par code à 6 chiffres, `WORLD_STATE`, `PLAYER_STATE`, `INVENTORY_FULL`/`INVENTORY_SLOT`, `PING/PONG` — **écrit, tests + jar verts**.
 - **Android** `android/` : projet Kotlin + Compose (`minSdk 33`, AGP 9.0.1, Kotlin 2.3.20), écran connexion (Wi-Fi / USB), épinglage + appairage, tableau de bord (coordonnées, vie/faim/armure/XP, effets, biome/heure, RTT), écran inventaire (grille hotbar/inventaire + armure + main secondaire, durabilité, détail) — **écrit, 8 tests + APK debug verts**.
-- **Outils** : `tools/usb-connect.ps1` (`adb reverse`) — **fait** ; scripts de build à ajouter.
+- **Outils** : `tools/usb-connect.ps1` (`adb reverse`), `tools/build-mod.ps1` (`-Deploy` copie le jar dans `.minecraft\mods`), `tools/build-android.ps1` (`-Install` via adb) — **fait**.
 - **Critères d'acceptation** :
   - le téléphone affiche position, santé, faim, armure, XP, effets, biome et heure à ≤ 10 Hz de rafraîchissement, avec < 2 s de latence de bout en bout ;
   - inventaire correct (41 slots, deltas, changement de monde/dimension), recherche et durabilité fonctionnelles ;

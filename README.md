@@ -11,7 +11,7 @@
 
 ## État
 
-**P1 — code écrit, builds verts** (2026-12-20). Décisions verrouillées :
+**P1 — validé sur matériel réel** (2026-12-21 : Minecraft 26.4.1 + Fabric, appairage, Wi-Fi et USB). Décisions verrouillées :
 - téléphone **Android 13+** → `minSdk 33`, TLS 1.3 et Compose sans rétrocompatibilité ;
 - **Wi-Fi et USB dès P1** ;
 - **Fabric** (Loader 0.20.1) ;
@@ -21,8 +21,8 @@
 Où en est le code :
 - `pc-mod/` : mod Fabric client-only (Java 25) — protocole v1 + tests, serveur TLS 1.3 (`LocalServer`), identité/certificat auto-signé (`Identity`), config `config/mineside/config.json`, collecteur d'état monde/joueur/inventaire (`GameCollector`), commandes `/mineside pair|status|devices|revoke|stats`. Build : `gradlew test build` avec JDK 25 (Loom 1.20-SNAPSHOT, Gradle 9.9.4). Jar : `pc-mod/build/libs/mineside-0.1.0.jar`.
 - `android/` : app Kotlin + Compose — protocole + tests, TLS 1.3 épinglé SPKI + appairage, connexion Wi-Fi/USB, tableau de bord (santé, faim, armure, XP, respiration, effets, monde, RTT) et inventaire (41 slots, durabilité, enchantements, détail). Build : `gradlew :app:testDebugUnitTest :app:assembleDebug` avec JDK 21 et `ANDROID_HOME`. APK : `android/app/build/outputs/apk/debug/app-debug.apk`.
-- `tools/usb-connect.ps1` : `adb reverse tcp:27431 tcp:27431`.
-- Reste à faire pour valider P1 sur matériel réel : installer Minecraft 26.4.1 + Fabric dans SKLauncher (compte à connecter), y déposer le jar, installer l'APK par `adb install`, tester Wi-Fi et USB.
+- `tools/usb-connect.ps1` : `adb reverse tcp:27431 tcp:27431` ; `tools/build-mod.ps1` (`-Deploy`) et `tools/build-android.ps1` (`-Install`).
+- Test réel P1 : jar `mineside-0.1.0.jar` + `fabric-api-0.170.0+26.4.1.jar` dans `.minecraft\mods`, APK debug installé sur le téléphone, appairage `/mineside pair`, tableau de bord et inventaire OK en Wi-Fi et USB ; `/mineside stats` affiche le coût du mod par tick.
 
 ## Cibles techniques
 
