@@ -58,6 +58,8 @@ final class LocalServer {
 
 		void onRequestSync(ClientSession session, int flags);
 
+		void onSendChat(ClientSession session, String text);
+
 		void onSessionClosed(ClientSession session);
 	}
 
@@ -302,7 +304,8 @@ final class LocalServer {
 				session.deviceName = hello.deviceName().isBlank() ? "Android" : hello.deviceName();
 				reply(session, Protocol.HELLO_ACK, new Messages.HelloAck(Protocol.VERSION, MineSideClient.MOD_VERSION,
 						"MineSide", isPairingOpen(),
-						Protocol.CAP_INVENTORY | Protocol.CAP_MAP | Protocol.CAP_MAP_CAVE | Protocol.CAP_ENTITIES));
+						Protocol.CAP_INVENTORY | Protocol.CAP_MAP | Protocol.CAP_MAP_CAVE | Protocol.CAP_ENTITIES
+								| Protocol.CAP_CHAT | Protocol.CAP_CAVE_LAYERS | Protocol.CAP_AUTO_MARKS));
 				session.phase = hello.authMode() == 1 ? Phase.WAIT_AUTH : Phase.WAIT_PAIR;
 				return true;
 			}
@@ -366,17 +369,22 @@ final class LocalServer {
 					case Protocol.SET_SUBSCRIPTIONS -> {
 						Messages.Subscriptions sub = Messages.Subscriptions.decode(r);
 						boolean mapOn = sub.mapEnabled() && config.mapStreaming == 1 && config.mapRadiusChunks > 0;
-						int mode = sub.mapMode() == Protocol.MAP_KIND_CAVE ? Protocol.MAP_KIND_CAVE : Protocol.MAP_KIND_SURFACE;
+						int mode = sub.mapMode() == Protocol.MAP_KIND_CAVE ? Protocol.MAP_KIND_CAVE
+								: sub.mapMode() == Protocol.MAP_KIND_AUTO ? Protocol.MAP_KIND_AUTO : Protocol.MAP_KIND_SURFACE;
+						int mapY = mode == Protocol.MAP_KIND_CAVE ? sub.mapY() : Protocol.MAP_Y_AUTO;
 						Messages.Subscriptions sanitized = new Messages.Subscriptions(
 								mapOn,
 								sub.mapEnabled() ? Math.min(sub.mapRadiusChunks(), config.mapRadiusChunks) : 0,
 								Math.min(sub.stateRateHz(), config.stateRateHz), sub.eventsEnabled(), sub.inventoryEnabled(),
-								mode, mapOn && sub.entitiesEnabled());
+								mode, mapOn && sub.entitiesEnabled(), mapY);
 						session.subscriptions = sanitized;
 						listener.onSubscriptions(session, sanitized);
 					}
 					case Protocol.REQUEST_SYNC -> listener.onRequestSync(session, Messages.RequestSync.decode(r).flags());
-					case Protocol.SEND_CHAT -> sendError(session, Protocol.ERR_RATE_LIMITED, "Chat distant désactivé");
+					case Protocol.SEND_CHAT -> {
+						Messages.SendChat chat = Messages.SendChat.decode(r);
+						listener.onSendChat(session, chat.text());
+					}
 					case Protocol.BYE -> {
 						return false;
 					}
@@ -423,6 +431,8 @@ final class LocalServer {
 			case Messages.MapChunk m -> m.encode(w);
 			case Messages.ChunkUnload m -> m.encode(w);
 			case Messages.Entities m -> m.encode(w);
+			case Messages.AutoMarks m -> m.encode(w);
+			case Messages.SendChat m -> m.encode(w);
 			default -> throw new IllegalArgumentException("Message non encodable: " + message.getClass());
 		}
 		return w.toByteArray();

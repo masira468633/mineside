@@ -8,9 +8,12 @@ import androidx.lifecycle.viewModelScope
 import com.masira.mineside.data.AppPrefs
 import com.masira.mineside.map.ChunkTile
 import com.masira.mineside.map.EntityMark
+import com.masira.mineside.map.MapAppearance
 import com.masira.mineside.map.MapStore
 import com.masira.mineside.map.MapUi
+import com.masira.mineside.map.RadarSettings
 import com.masira.mineside.map.Waypoint
+import com.masira.mineside.map.WaypointSet
 import com.masira.mineside.net.Session
 import com.masira.mineside.net.Tls
 import com.masira.mineside.protocol.FrameCodec.Frame
@@ -21,7 +24,11 @@ import com.masira.mineside.protocol.Protocol
 import com.masira.mineside.protocol.ProtocolException
 import com.masira.mineside.ui.mc.McAssets
 import java.io.EOFException
+import java.io.File
 import java.io.IOException
+import kotlin.math.abs
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketException
@@ -107,6 +114,8 @@ data class PlayerUi(
     val xpProgress: Float,
     val air: Int,
     val effects: List<EffectUi>,
+    /** Le joueur voit le ciel (utilisé pour la bascule automatique surface/grotte). */
+    val skyAccess: Boolean = true,
 )
 
 data class InventoryUi(val syncId: Int, val slots: List<Messages.Slot>)
@@ -126,7 +135,9 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
     private val mapStore = MapStore(application)
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<UiState> = _state.asStateFlow()
-    private val _mapState = MutableStateFlow(MapUi())
+    private val _mapState = MutableStateFlow(
+        MapUi(appearance = currentAppearance(), radar = currentRadar(), waypointSets = emptyList()),
+    )
     val mapState: StateFlow<MapUi> = _mapState.asStateFlow()
 
     private var activeSession: Session? = null
@@ -138,7 +149,8 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
     private var mapLoadJob: Job? = null
     private var mapActive = false
     private var entitiesActive = true
-    private var loadedMapKey: Triple<String, String, Int>? = null
+    private var loadedMapKey: String? = null
+    private var loadSeq = 0L
 
     init {
         // Précharge la police, les icônes et les noms français Minecraft hors thread principal.
@@ -296,21 +308,201 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    /** Change le mode de carte (surface / grotte) : recharge la base et réabonne la session. */
-    fun setMapMode(mode: Int) {
-        val m = if (mode == Protocol.MAP_KIND_CAVE) Protocol.MAP_KIND_CAVE else Protocol.MAP_KIND_SURFACE
-        if (_mapState.value.mode == m) return
-        _mapState.update {
-            it.copy(mode = m, chunks = emptyMap(), live = emptySet(), entities = emptyList(), revision = it.revision + 1)
+    private fun currentAppearance() = MapAppearance(
+        style = prefs.mapStyle,
+        round = prefs.minimapRound,
+        minimapSize = prefs.minimapSize,
+        opacity = prefs.mapOpacity,
+        textScale = prefs.mapTextScale,
+        antialias = prefs.mapAntialias,
+        frameColorArgb = prefs.mapFrameColor,
+        hideInMenus = prefs.mapHideInMenus,
+        previewTerrain = prefs.mapPreviewTerrain,
+    )
+
+    private fun persistAppearance(a: MapAppearance) {
+        prefs.mapStyle = a.style
+        prefs.minimapRound = a.round
+        prefs.minimapSize = a.minimapSize
+        prefs.mapOpacity = a.opacity
+        prefs.mapTextScale = a.textScale
+        prefs.mapAntialias = a.antialias
+        prefs.mapFrameColor = a.frameColorArgb
+        prefs.mapHideInMenus = a.hideInMenus
+        prefs.mapPreviewTerrain = a.previewTerrain
+    }
+
+    private fun currentRadar() = RadarSettings(
+        players = prefs.radarPlayers,
+        hostiles = prefs.radarHostiles,
+        passives = prefs.radarPassives,
+        items = prefs.radarItems,
+        maxCount = prefs.radarMax,
+        heightFade = prefs.radarHeightFade,
+    )
+
+    private fun persistRadar(r: RadarSettings) {
+        prefs.radarPlayers = r.players
+        prefs.radarHostiles = r.hostiles
+        prefs.radarPassives = r.passives
+        prefs.radarItems = r.items
+        prefs.radarMax = r.maxCount
+        prefs.radarHeightFade = r.heightFade
+    }
+
+    fun updateAppearance(transform: (MapAppearance) -> MapAppearance) {
+        val next = transform(_mapState.value.appearance).let {
+            it.copy(
+                style = it.style.coerceIn(0, 3),
+                minimapSize = it.minimapSize.coerceIn(0.7f, 1f),
+                opacity = it.opacity.coerceIn(0.25f, 1f),
+                textScale = it.textScale.coerceIn(0.7f, 1.6f),
+            )
         }
-        val world = _state.value.world
-        if (world != null) switchMapWorld(world.worldKey, world.dimension, force = true)
+        persistAppearance(next)
+        _mapState.update { it.copy(appearance = next, revision = it.revision + 1) }
+    }
+
+    fun updateRadar(transform: (RadarSettings) -> RadarSettings) {
+        val next = transform(_mapState.value.radar).let { it.copy(maxCount = it.maxCount.coerceIn(4, 256)) }
+        persistRadar(next)
+        _mapState.update { it.copy(radar = next, revision = it.revision + 1) }
+    }
+
+    private fun normalizeMode(mode: Int) = when (mode) {
+        Protocol.MAP_KIND_CAVE -> Protocol.MAP_KIND_CAVE
+        Protocol.MAP_KIND_AUTO -> Protocol.MAP_KIND_AUTO
+        else -> Protocol.MAP_KIND_SURFACE
+    }
+
+    private fun normalizeMapY(y: Int): Int =
+        if (y == Protocol.MAP_Y_AUTO) Protocol.MAP_Y_AUTO else Math.floorDiv(y.coerceIn(-64, 320), 16) * 16
+
+    /** Couche effective (kind, tranche Y) selon le mode demandé, la tranche choisie et le joueur. */
+    private fun computeLayer(mode: Int, mapY: Int, player: PlayerUi?): Pair<Int, Int> {
+        val req = if (mode == Protocol.MAP_KIND_AUTO) {
+            if (player != null && !player.skyAccess) Protocol.MAP_KIND_CAVE else Protocol.MAP_KIND_SURFACE
+        } else {
+            mode
+        }
+        if (req == Protocol.MAP_KIND_CAVE) {
+            val py = player?.y?.toInt() ?: 64
+            val y = if (mapY == Protocol.MAP_Y_AUTO) Math.floorDiv(py, 16) * 16 else normalizeMapY(mapY)
+            return Protocol.MAP_KIND_CAVE to y
+        }
+        return Protocol.MAP_KIND_SURFACE to 0
+    }
+
+    /** Change le mode de carte (surface / grotte / auto) : recharge la base et réabonne la session. */
+    fun setMapMode(mode: Int) {
+        applyRequested(normalizeMode(mode), _mapState.value.mapY)
+    }
+
+    /** Choisit la tranche Y des grottes (MAP_Y_AUTO pour suivre le joueur). */
+    fun setMapY(y: Int) {
+        applyRequested(_mapState.value.requestedMode, normalizeMapY(y))
+    }
+
+    /** Monte/descend d'une tranche de 16 dans la carte des grottes (passe en mode grotte manuel). */
+    fun stepMapY(deltaSlices: Int) {
+        val st = _mapState.value
+        val py = _state.value.player?.y?.toInt() ?: 64
+        val base = when {
+            st.requestedMode == Protocol.MAP_KIND_CAVE && st.mapY != Protocol.MAP_Y_AUTO -> st.mapY
+            st.requestedMode == Protocol.MAP_KIND_CAVE -> st.sliceY
+            else -> Math.floorDiv(py, 16) * 16
+        }
+        applyRequested(Protocol.MAP_KIND_CAVE, normalizeMapY(base + deltaSlices * 16))
+    }
+
+    fun resetMapYAuto() {
+        applyRequested(_mapState.value.requestedMode, Protocol.MAP_Y_AUTO)
+    }
+
+    private fun applyRequested(mode: Int, mapY: Int) {
+        val st = _mapState.value
+        if (st.requestedMode == mode && st.mapY == mapY) return
+        _mapState.update { it.copy(requestedMode = mode, mapY = mapY, revision = it.revision + 1) }
+        reloadLayer(force = true)
         if (sessionIsReady()) {
             viewModelScope.launch(Dispatchers.IO) {
                 if (!sessionIsReady()) return@launch
                 sendSubscriptions()
             }
         }
+    }
+
+    private fun buildSets(ways: List<Waypoint>, existing: List<WaypointSet>): List<WaypointSet> {
+        val disabled = prefs.disabledSets
+        val prev = existing.associate { it.name to it.enabled }
+        val names = LinkedHashSet<String>()
+        names.add("default")
+        existing.forEach { names.add(it.name) }
+        ways.forEach { if (it.setName.isNotBlank()) names.add(it.setName) }
+        return names.map { name -> WaypointSet(name, prev[name] ?: (name !in disabled)) }
+    }
+
+    private fun reloadLayer(force: Boolean = false) {
+        val cur = _mapState.value
+        val world = _state.value.world
+        val wKey = world?.worldKey.orEmpty()
+        val dim = world?.dimension ?: cur.dimension
+        val (kind, y) = computeLayer(cur.requestedMode, cur.mapY, _state.value.player)
+        val layerKey = "$wKey|$dim|$kind|$y"
+        val worldChanged = wKey != cur.worldKey || dim != cur.dimension
+        if (!force && !worldChanged && layerKey == loadedMapKey && cur.mode == kind && cur.sliceY == y) return
+        loadedMapKey = layerKey
+        val seq = ++loadSeq
+        _mapState.update { st ->
+            st.copy(
+                worldKey = wKey, dimension = dim, mode = kind, sliceY = y,
+                chunks = emptyMap(), live = emptySet(), entities = emptyList(),
+                waypoints = if (worldChanged) emptyList() else st.waypoints,
+                autoMarks = if (worldChanged) emptyList() else st.autoMarks,
+                waypointSets = if (worldChanged) emptyList() else st.waypointSets,
+                deletedWaypoint = if (worldChanged) null else st.deletedWaypoint,
+                revision = st.revision + 1,
+            )
+        }
+        if (wKey.isBlank()) return
+        mapLoadJob?.cancel()
+        mapLoadJob = viewModelScope.launch(Dispatchers.IO) {
+            val stored = HashMap<Long, ChunkTile>()
+            for ((chunkKey, payload) in mapStore.loadChunks(wKey, dim, kind, y)) {
+                runCatching { ChunkTile.from(Messages.MapChunk.decode(PayloadReader(payload))) }
+                    .getOrNull()?.let { stored[chunkKey] = it }
+            }
+            val storedWays = mapStore.listWaypoints(wKey, dim)
+            val stats = mapStore.stats()
+            _mapState.update { st ->
+                if (seq != loadSeq) return@update st
+                val merged = HashMap(stored)
+                merged.putAll(st.chunks)
+                val ways = (st.waypoints + storedWays).distinctBy { it.id }
+                st.copy(
+                    chunks = merged, waypoints = ways, waypointSets = buildSets(ways, st.waypointSets),
+                    storedChunks = stats.first, storeBytes = stats.second, revision = st.revision + 1,
+                )
+            }
+        }
+    }
+
+    private fun checkPlayerLayerAndArrivals(p: PlayerUi) {
+        val cur = _mapState.value
+        val (kind, y) = computeLayer(cur.requestedMode, cur.mapY, p)
+        if (kind != cur.mode || y != cur.sliceY) reloadLayer(force = false)
+        val st = _mapState.value
+        val hits = st.waypoints.filter {
+            it.temporary && it.dimension == st.dimension &&
+                abs(it.x - p.x) <= 3.5 && abs(it.z - p.z) <= 3.5
+        }
+        if (hits.isEmpty()) return
+        val ids = hits.map { it.id }.toSet()
+        _mapState.update { it.copy(waypoints = it.waypoints.filterNot { w -> w.id in ids }, revision = it.revision + 1) }
+        viewModelScope.launch(Dispatchers.IO) { ids.forEach { mapStore.deleteWaypoint(it) } }
+        val first = hits.first()
+        addLog("Waypoint atteint : ${first.name}")
+        _state.update { it.copy(notice = "Waypoint atteint : ${first.name}") }
     }
 
     /** Active/désactive le radar d'entités (message ENTITIES) sur la carte. */
@@ -334,7 +526,9 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
 
     private fun sendSubscriptions() {
         val active = mapActive
-        val mode = _mapState.value.mode
+        val st = _mapState.value
+        val requested = st.requestedMode
+        val mapY = if (requested == Protocol.MAP_KIND_CAVE) st.mapY else Protocol.MAP_Y_AUTO
         send(Protocol.SET_SUBSCRIPTIONS) {
             Messages.Subscriptions(
                 mapEnabled = active,
@@ -342,24 +536,36 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                 stateRateHz = 10,
                 eventsEnabled = false,
                 inventoryEnabled = true,
-                mapMode = mode,
+                mapMode = requested,
                 entitiesEnabled = entitiesActive,
+                mapY = mapY,
             ).encode(it)
         }
     }
 
     // ------------------------------------------------------------ waypoints
 
-    fun addWaypoint(x: Double, y: Double, z: Double, name: String, colorArgb: Int, kind: Int = 0) {
+    fun addWaypoint(
+        x: Double, y: Double, z: Double, name: String, colorArgb: Int, kind: Int = 0,
+        icon: String = "", group: String = "", setName: String = "default", temporary: Boolean = false,
+    ) {
         val world = _state.value.world ?: return
         val cleanName = name.trim().take(32).ifBlank { "Waypoint" }
+        val cleanSet = setName.trim().ifBlank { "default" }.take(24)
         val worldKey = world.worldKey
         val dimension = world.dimension
         viewModelScope.launch(Dispatchers.IO) {
-            val wp = mapStore.addWaypoint(worldKey, dimension, x, y, z, cleanName, colorArgb, kind) ?: return@launch
+            val wp = mapStore.addWaypoint(
+                worldKey, dimension, x, y, z, cleanName, colorArgb, kind,
+                icon, group.trim().take(24), cleanSet, temporary,
+            ) ?: return@launch
             _mapState.update { st ->
                 if (st.worldKey == worldKey && st.dimension == dimension) {
-                    st.copy(waypoints = st.waypoints + wp, revision = st.revision + 1)
+                    val ways = st.waypoints + wp
+                    st.copy(
+                        waypoints = ways, waypointSets = buildSets(ways, st.waypointSets),
+                        revision = st.revision + 1,
+                    )
                 } else {
                     st
                 }
@@ -368,47 +574,249 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun deleteWaypoint(id: Long) {
+    fun updateWaypoint(wp: Waypoint) {
         _mapState.update { st ->
-            st.copy(waypoints = st.waypoints.filterNot { it.id == id }, revision = st.revision + 1)
+            if (st.worldKey != wp.worldKey || st.dimension != wp.dimension) return@update st
+            val ways = st.waypoints.map { if (it.id == wp.id) wp else it }
+            st.copy(waypoints = ways, waypointSets = buildSets(ways, st.waypointSets), revision = st.revision + 1)
+        }
+        viewModelScope.launch(Dispatchers.IO) { mapStore.saveWaypoint(wp) }
+    }
+
+    fun deleteWaypoint(id: Long) {
+        val removed = _mapState.value.waypoints.firstOrNull { it.id == id }
+        _mapState.update { st ->
+            st.copy(
+                waypoints = st.waypoints.filterNot { it.id == id },
+                deletedWaypoint = removed ?: st.deletedWaypoint,
+                revision = st.revision + 1,
+            )
         }
         viewModelScope.launch(Dispatchers.IO) {
             mapStore.deleteWaypoint(id)
         }
     }
 
-    private fun switchMapWorld(worldKey: String, dimension: String, force: Boolean = false) {
-        val mode = _mapState.value.mode
-        val key = Triple(worldKey, dimension, mode)
-        if (!force && loadedMapKey == key && _mapState.value.worldKey == worldKey && _mapState.value.dimension == dimension) return
-        loadedMapKey = key
-        mapLoadJob?.cancel()
-        _mapState.update {
-            it.copy(
-                worldKey = worldKey, dimension = dimension, chunks = emptyMap(), live = emptySet(),
-                entities = emptyList(), waypoints = emptyList(), revision = it.revision + 1,
+    /** Annule la dernière suppression de waypoint. */
+    fun undoDeleteWaypoint() {
+        val wp = _mapState.value.deletedWaypoint ?: return
+        _mapState.update { st ->
+            if (st.worldKey != wp.worldKey || st.dimension != wp.dimension) {
+                st.copy(deletedWaypoint = null)
+            } else {
+                val ways = (st.waypoints.filterNot { it.id == wp.id } + wp)
+                st.copy(waypoints = ways, waypointSets = buildSets(ways, st.waypointSets), deletedWaypoint = null, revision = st.revision + 1)
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) { mapStore.saveWaypoint(wp) }
+        addLog("Suppression annulée : « ${wp.name} »")
+    }
+
+    fun dismissDeletedWaypoint() {
+        _mapState.update { it.copy(deletedWaypoint = null) }
+    }
+
+    fun setWaypointSearch(query: String) {
+        val clean = query.take(32)
+        if (_mapState.value.waypointSearch == clean) return
+        _mapState.update { it.copy(waypointSearch = clean, revision = it.revision + 1) }
+    }
+
+    fun setWaypointSort(sort: Int) {
+        val s = sort.coerceIn(0, 2)
+        if (_mapState.value.waypointSort == s) return
+        _mapState.update { it.copy(waypointSort = s, revision = it.revision + 1) }
+    }
+
+    fun toggleWaypointSet(name: String, enabled: Boolean) {
+        val disabled = prefs.disabledSets.toMutableSet()
+        if (enabled) disabled.remove(name) else disabled.add(name)
+        prefs.disabledSets = disabled
+        _mapState.update { st ->
+            st.copy(
+                waypointSets = st.waypointSets.map { if (it.name == name) it.copy(enabled = enabled) else it },
+                revision = st.revision + 1,
             )
         }
-        if (worldKey.isBlank()) return
-        mapLoadJob = viewModelScope.launch(Dispatchers.IO) {
-            val stored = HashMap<Long, ChunkTile>()
-            for ((chunkKey, payload) in mapStore.loadChunks(worldKey, dimension, mode)) {
-                runCatching { ChunkTile.from(Messages.MapChunk.decode(PayloadReader(payload))) }
-                    .getOrNull()?.let { stored[chunkKey] = it }
+    }
+
+    /** Exporte les waypoints du monde/dimension courants en JSON (presse-papiers ou fichier). */
+    fun exportWaypointsJson(): String {
+        val st = _mapState.value
+        val arr = JSONArray()
+        for (wp in st.waypoints) {
+            arr.put(
+                JSONObject()
+                    .put("name", wp.name)
+                    .put("x", wp.x).put("y", wp.y).put("z", wp.z)
+                    .put("color", wp.colorArgb)
+                    .put("kind", wp.kind)
+                    .put("icon", wp.icon)
+                    .put("group", wp.group)
+                    .put("set", wp.setName)
+                    .put("temporary", wp.temporary),
+            )
+        }
+        return arr.toString(2)
+    }
+
+    /** Importe des waypoints depuis un JSON (export MineSide ou liste d'objets {name,x,y,z,...}). */
+    fun importWaypointsJson(text: String) {
+        val world = _state.value.world ?: return
+        val worldKey = world.worldKey
+        val dimension = world.dimension
+        viewModelScope.launch(Dispatchers.IO) {
+            val parsed = runCatching {
+                val arr = JSONArray(text.trim())
+                val out = ArrayList<Waypoint>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val x = o.optDouble("x", Double.NaN)
+                    val y = o.optDouble("y", 64.0)
+                    val z = o.optDouble("z", Double.NaN)
+                    if (x.isNaN() || z.isNaN()) continue
+                    val name = o.optString("name", "Waypoint").trim().take(32).ifBlank { "Waypoint" }
+                    val color = o.optInt("color", 0xFFFFFFFF.toInt())
+                    val kind = o.optInt("kind", 0)
+                    val icon = o.optString("icon", "")
+                    val group = o.optString("group", "").take(24)
+                    val set = o.optString("set", "default").take(24).ifBlank { "default" }
+                    val temporary = o.optBoolean("temporary", false)
+                    val wp = mapStore.addWaypoint(worldKey, dimension, x, y, z, name, color, kind, icon, group, set, temporary)
+                    if (wp != null) out.add(wp)
+                }
+                out
+            }.getOrDefault(emptyList())
+            if (parsed.isEmpty()) {
+                addLog("Import waypoints : aucun waypoint valide")
+                _state.update { it.copy(notice = "Import waypoints : aucun waypoint valide") }
+                return@launch
             }
-            val storedWays = mapStore.listWaypoints(worldKey, dimension)
             _mapState.update { st ->
-                if (st.worldKey != worldKey || st.dimension != dimension || st.mode != mode) return@update st
-                // Les chunks/waypoints arrivés en direct pendant le chargement priment sur la base.
-                val merged = HashMap(stored)
-                merged.putAll(st.chunks)
-                val ways = (st.waypoints + storedWays).distinctBy { it.id }
-                st.copy(chunks = merged, waypoints = ways, revision = st.revision + 1)
+                if (st.worldKey != worldKey || st.dimension != dimension) return@update st
+                val ways = (st.waypoints + parsed).distinctBy { it.id }
+                st.copy(waypoints = ways, waypointSets = buildSets(ways, st.waypointSets), revision = st.revision + 1)
+            }
+            addLog("${parsed.size} waypoint(s) importé(s)")
+            _state.update { it.copy(notice = "${parsed.size} waypoint(s) importé(s)") }
+        }
+    }
+
+    /** Partage un waypoint dans le chat Minecraft (via le mod, SEND_CHAT). */
+    fun shareWaypointToChat(wp: Waypoint) {
+        val text = "Waypoint ${wp.name}: ${oneDecimal(wp.x)} ${oneDecimal(wp.y)} ${oneDecimal(wp.z)}"
+        sendChatToMinecraft(text)
+    }
+
+    /** Envoie un message dans le chat Minecraft (mod >= P3). */
+    fun sendChatToMinecraft(text: String) {
+        val clean = text.replace('\n', ' ').trim().take(256)
+        if (clean.isEmpty() || !sessionIsReady()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!sessionIsReady()) return@launch
+            send(Protocol.SEND_CHAT) { Messages.SendChat(clean).encode(it) }
+        }
+    }
+
+    // ------------------------------------------------------------ gestion de la carte
+
+    fun clearCurrentMap(wholeWorld: Boolean) {
+        val world = _state.value.world ?: return
+        val worldKey = world.worldKey
+        val dimension = world.dimension
+        viewModelScope.launch(Dispatchers.IO) {
+            if (wholeWorld) mapStore.clearWorld(worldKey) else mapStore.clearDimension(worldKey, dimension)
+            val stats = mapStore.stats()
+            _mapState.update { st ->
+                if (st.worldKey != worldKey || (!wholeWorld && st.dimension != dimension)) return@update st
+                st.copy(
+                    chunks = emptyMap(), live = emptySet(),
+                    waypoints = if (wholeWorld) emptyList() else st.waypoints,
+                    deletedWaypoint = if (wholeWorld) null else st.deletedWaypoint,
+                    storedChunks = stats.first, storeBytes = stats.second,
+                    revision = st.revision + 1,
+                )
+            }
+            addLog(if (wholeWorld) "Carte du monde effacée" else "Carte de la dimension effacée")
+            _state.update { it.copy(notice = if (wholeWorld) "Carte du monde effacée" else "Carte de la dimension effacée") }
+        }
+    }
+
+    fun optimizeMapStore() {
+        viewModelScope.launch(Dispatchers.IO) {
+            mapStore.vacuum()
+            val stats = mapStore.stats()
+            _mapState.update { it.copy(storedChunks = stats.first, storeBytes = stats.second, revision = it.revision + 1) }
+            addLog("Base carte compactée (${stats.second / 1024} Ko)")
+            _state.update { it.copy(notice = "Base carte compactée (${stats.second / 1024} Ko)") }
+        }
+    }
+
+    private fun backupFile(): File = File(getApplication<Application>().filesDir, "mineside_map_backup.db")
+
+    fun backupMapStore() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = mapStore.backupTo(backupFile())
+            addLog(if (ok) "Sauvegarde de la carte créée" else "Échec de la sauvegarde de la carte")
+            _state.update { it.copy(notice = if (ok) "Sauvegarde de la carte créée" else "Échec de la sauvegarde de la carte") }
+        }
+    }
+
+    fun restoreMapStore() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = mapStore.restoreFrom(backupFile())
+            if (ok) {
+                loadedMapKey = null
+                reloadLayer(force = true)
+                addLog("Carte restaurée depuis la sauvegarde")
+                _state.update { it.copy(notice = "Carte restaurée depuis la sauvegarde") }
+            } else {
+                addLog("Aucune sauvegarde valide à restaurer")
+                _state.update { it.copy(notice = "Aucune sauvegarde valide à restaurer") }
             }
         }
     }
 
+    fun refreshMapStoreStats() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val stats = mapStore.stats()
+            _mapState.update { it.copy(storedChunks = stats.first, storeBytes = stats.second, revision = it.revision + 1) }
+        }
+    }
+
+    private fun switchMapWorld(worldKey: String, dimension: String, force: Boolean = false) {
+        if (force) loadedMapKey = null
+        reloadLayer(force = false)
+    }
+
     private fun oneDecimal(v: Double): String = String.format(Locale.ROOT, "%.1f", v)
+
+    private fun autoMarkLabel(kind: Int): String = when (kind) {
+        Protocol.MARK_DEATH -> "Mort"
+        Protocol.MARK_RESPAWN -> "Réapparition"
+        Protocol.MARK_PORTAL -> "Portail du Nether"
+        Protocol.MARK_BANNER -> "Bannière"
+        Protocol.MARK_LODESTONE -> "Magnétite"
+        else -> "Marque"
+    }
+
+    private fun autoMarkIcon(kind: Int): String = when (kind) {
+        Protocol.MARK_DEATH -> "skull"
+        Protocol.MARK_RESPAWN -> "bed"
+        Protocol.MARK_PORTAL -> "portal"
+        Protocol.MARK_BANNER -> "banner"
+        Protocol.MARK_LODESTONE -> "lodestone"
+        else -> "star"
+    }
+
+    private fun autoMarkColor(kind: Int): Int = when (kind) {
+        Protocol.MARK_DEATH -> 0xFFFF5555.toInt()
+        Protocol.MARK_RESPAWN -> 0xFF55FFFF.toInt()
+        Protocol.MARK_PORTAL -> 0xFFAA55FF.toInt()
+        Protocol.MARK_BANNER -> 0xFFFFAA00.toInt()
+        Protocol.MARK_LODESTONE -> 0xFFCCCCCC.toInt()
+        else -> 0xFFFFFFFF.toInt()
+    }
 
     fun clearError() {
         if (_state.value.error != null) _state.update { it.copy(error = null) }
@@ -547,7 +955,8 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
             )
         }
         addLog("Connecté (TLS 1.3, empreinte ${spkiHex.take(12)}…)")
-        _mapState.update { it.copy(live = emptySet(), entities = emptyList()) }
+        loadedMapKey = null
+        _mapState.update { it.copy(live = emptySet(), entities = emptyList(), autoMarks = emptyList()) }
         sendSubscriptions()
         requestSync()
         startReadLoop(session)
@@ -597,7 +1006,8 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         pingJob?.cancel()
         pingJob = null
         session.close()
-        _mapState.update { it.copy(live = emptySet(), entities = emptyList()) }
+        loadedMapKey = null
+        _mapState.update { it.copy(live = emptySet(), entities = emptyList(), autoMarks = emptyList()) }
         _state.update {
             it.copy(
                 status = ConnectionStatus.DISCONNECTED, error = message, notice = null, rttMs = null,
@@ -638,15 +1048,16 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                 }
                 Protocol.PLAYER_STATE -> {
                     val p = Messages.PlayerState.decode(r)
+                    val ui = PlayerUi(
+                        p.flags, p.x, p.y, p.z, p.yaw, p.pitch, p.health, p.maxHealth, p.absorption, p.food, p.saturation,
+                        p.armor, p.xpLevel, p.xpProgress, p.air,
+                        p.effects.map { e -> EffectUi(e.id, e.amplifier, e.durationTicks) },
+                        p.skyAccess != 0,
+                    )
                     _state.update {
-                        it.copy(
-                            player = PlayerUi(
-                                p.flags, p.x, p.y, p.z, p.yaw, p.pitch, p.health, p.maxHealth, p.absorption, p.food, p.saturation,
-                                p.armor, p.xpLevel, p.xpProgress, p.air, p.effects.map { e -> EffectUi(e.id, e.amplifier, e.durationTicks) },
-                            ),
-                            lastDataAtMs = System.currentTimeMillis(),
-                        )
+                        it.copy(player = ui, lastDataAtMs = System.currentTimeMillis())
                     }
+                    checkPlayerLayerAndArrivals(ui)
                 }
                 Protocol.INVENTORY_FULL -> {
                     val inv = Messages.InventoryFull.decode(r)
@@ -672,11 +1083,12 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                     val world = _state.value.world
                     val worldKey = world?.worldKey.orEmpty()
                     if (worldKey.isNotBlank()) {
-                        mapStore.saveChunk(worldKey, mc.dimension, mc.chunkX, mc.chunkZ, mc.kind, frame.payload)
+                        mapStore.saveChunk(worldKey, mc.dimension, mc.chunkX, mc.chunkZ, mc.kind, frame.payload, mc.y)
                     }
                     if (mapActive) {
                         _mapState.update { st ->
                             if (st.dimension != mc.dimension || st.mode != mc.kind) return@update st
+                            if (mc.kind == Protocol.MAP_KIND_CAVE && st.sliceY != mc.y) return@update st
                             st.copy(
                                 chunks = st.chunks + (tile.key to tile),
                                 live = st.live + tile.key,
@@ -689,17 +1101,72 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                     val unload = Messages.ChunkUnload.decode(r)
                     val key = ChunkTile.keyOf(unload.chunkX, unload.chunkZ)
                     _mapState.update { st ->
-                        if (st.dimension != unload.dimension || st.mode != unload.kind || key !in st.live) return@update st
+                        if (st.dimension != unload.dimension || st.mode != unload.kind) return@update st
+                        if (unload.kind == Protocol.MAP_KIND_CAVE && st.sliceY != unload.y) return@update st
+                        if (key !in st.live) return@update st
                         // Le chunk reste dans la carte explorée (base + rendu), seul le flux direct s'arrête.
                         st.copy(live = st.live - key, revision = st.revision + 1)
                     }
                 }
                 Protocol.ENTITIES -> {
                     val msg = Messages.Entities.decode(r)
-                    val marks = msg.entities.map { EntityMark(it.id, it.x, it.y, it.z, it.typeId, it.flags, it.name) }
+                    val extras = msg.extras
+                    val marks = msg.entities.mapIndexed { i, e ->
+                        val ex = extras.getOrNull(i)
+                        EntityMark(
+                            e.id, e.x, e.y, e.z, e.typeId, e.flags, e.name,
+                            ex?.teamColor ?: 0xFFFFFF, ex?.detail.orEmpty(),
+                        )
+                    }
                     _mapState.update { st ->
                         if (!st.entitiesEnabled || st.dimension != msg.dimension) return@update st
                         st.copy(entities = marks, revision = st.revision + 1)
+                    }
+                }
+                Protocol.AUTO_MARKS -> {
+                    val msg = Messages.AutoMarks.decode(r)
+                    val world = _state.value.world
+                    val worldKey = world?.worldKey.orEmpty()
+                    if (worldKey.isNotBlank()) {
+                        val auto = msg.marks.map { m ->
+                            val label = autoMarkLabel(m.kind)
+                            val icon = autoMarkIcon(m.kind)
+                            val color = autoMarkColor(m.kind)
+                            val id = -((abs(("${m.kind}:${Math.round(m.x * 4)}:${Math.round(m.y * 4)}:${Math.round(m.z * 4)}").hashCode()).toLong()) + 1L)
+                            Waypoint(
+                                id, worldKey, msg.dimension, m.x, m.y, m.z,
+                                m.name.ifBlank { label }, color, m.kind, icon, "auto", "auto", false,
+                            )
+                        }
+                        _mapState.update { st ->
+                            if (st.dimension != msg.dimension) return@update st
+                            st.copy(autoMarks = auto, revision = st.revision + 1)
+                        }
+                        // Points de mort : ajoutés comme waypoints persistants (dernier + anciens).
+                        val deaths = msg.marks.filter { it.kind == Protocol.MARK_DEATH }
+                        if (deaths.isNotEmpty()) {
+                            val existing = _mapState.value.waypoints
+                            val added = ArrayList<Waypoint>()
+                            for (m in deaths) {
+                                val near = existing.any {
+                                    it.kind == 1 && it.dimension == msg.dimension &&
+                                        abs(it.x - m.x) < 1.5 && abs(it.z - m.z) < 1.5
+                                } || added.any { abs(it.x - m.x) < 1.5 && abs(it.z - m.z) < 1.5 }
+                                if (!near) {
+                                    mapStore.addWaypoint(
+                                        worldKey, msg.dimension, m.x, m.y, m.z,
+                                        m.name.ifBlank { "Mort" }, 0xFFFF5555.toInt(), 1, "skull", "auto", "default", false,
+                                    )?.let { added.add(it) }
+                                }
+                            }
+                            if (added.isNotEmpty()) {
+                                _mapState.update { st ->
+                                    if (st.worldKey != worldKey || st.dimension != msg.dimension) return@update st
+                                    val ways = (st.waypoints + added).distinctBy { it.id }
+                                    st.copy(waypoints = ways, waypointSets = buildSets(ways, st.waypointSets), revision = st.revision + 1)
+                                }
+                            }
+                        }
                     }
                 }
                 Protocol.GAME_EVENT -> {

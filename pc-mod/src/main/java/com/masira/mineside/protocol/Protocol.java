@@ -33,6 +33,7 @@ public final class Protocol {
 	public static final int CHUNK_UNLOAD = 0x15;
 	public static final int GAME_EVENT = 0x16;
 	public static final int ENTITIES = 0x17;
+	public static final int AUTO_MARKS = 0x18;
 
 	// Commandes téléphone -> PC
 	public static final int SET_SUBSCRIPTIONS = 0x20;
@@ -58,6 +59,8 @@ public final class Protocol {
 	public static final int CAP_CHAT = 8;
 	public static final int CAP_MAP_CAVE = 16;
 	public static final int CAP_ENTITIES = 32;
+	public static final int CAP_CAVE_LAYERS = 64;
+	public static final int CAP_AUTO_MARKS = 128;
 
 	// Masques REQUEST_SYNC
 	public static final int SYNC_WORLD = 1;
@@ -90,6 +93,18 @@ public final class Protocol {
 	// Carte
 	public static final int MAP_KIND_SURFACE = 0;
 	public static final int MAP_KIND_CAVE = 1;
+	/** Mode demandé par le téléphone : bascule surface/grotte automatique selon le ciel visible. */
+	public static final int MAP_KIND_AUTO = 2;
+	/** Valeur de mapY : tranche automatique (section du joueur). */
+	public static final int MAP_Y_AUTO = Integer.MIN_VALUE;
+	/** Pas vertical des tranches de la carte des profondeurs. */
+	public static final int MAP_SLICE = 16;
+	/** Types de points automatiques envoyés par AUTO_MARKS (alignés sur Waypoint.kind). */
+	public static final int MARK_DEATH = 1;
+	public static final int MARK_RESPAWN = 2;
+	public static final int MARK_PORTAL = 3;
+	public static final int MARK_BANNER = 4;
+	public static final int MARK_LODESTONE = 5;
 	public static final int MAP_COL_EMPTY = 1;
 	public static final int MAP_COL_UNDERWATER = 1 << 1;
 	public static final int MAP_COL_CAVE = 1 << 2;

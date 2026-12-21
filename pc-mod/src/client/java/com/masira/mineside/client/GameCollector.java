@@ -3,9 +3,13 @@ package com.masira.mineside.client;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.Predicate;
 
 import com.masira.mineside.protocol.Messages;
 import com.masira.mineside.protocol.Protocol;
@@ -27,6 +31,15 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.BedBlock;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BannerBlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.storage.LevelData;
 import net.minecraft.world.level.storage.WorldData;
 
@@ -39,10 +52,18 @@ final class GameCollector implements LocalServer.Listener {
 	private static final long WORLD_HEARTBEAT_MS = 250L;
 	private static final long INVENTORY_POLL_MS = 100L;
 	private static final long ENTITIES_PUSH_MS = 250L;
+	private static final long MARKS_PUSH_MS = 4000L;
 	private static final double ENTITY_RADIUS = 64.0;
 	private static final int SLOT_COUNT = Protocol.INVENTORY_SLOTS;
 	private static final int MAX_EFFECTS = 64;
 	private static final int MAX_NAME_CHARS = 128;
+	private static final int MAX_CHAT_CHARS = 256;
+	private static final int MARK_SCAN_RADIUS = 6;
+	private static final int MAX_AUTO_MARKS = Messages.AutoMarks.MAX_MARKS - 8;
+	private static final Predicate<BlockState> STRUCTURE_PREDICATE = state ->
+			state.is(Blocks.NETHER_PORTAL) || state.is(Blocks.LODESTONE) || state.is(Blocks.RESPAWN_ANCHOR)
+					|| state.getBlock() instanceof BedBlock;
+	private static final int[][] SCAN_OFFSETS = buildScanOffsets();
 
 	private record PendingSync(LocalServer.ClientSession session, int flags) {
 	}
@@ -51,22 +72,45 @@ final class GameCollector implements LocalServer.Listener {
 
 	private final ModConfig config;
 	private final ConcurrentLinkedQueue<PendingSync> pending = new ConcurrentLinkedQueue<>();
+	private final ConcurrentLinkedQueue<String> pendingChat = new ConcurrentLinkedQueue<>();
 	private final List<Messages.Slot> sentSlots = new ArrayList<>(SLOT_COUNT);
 	private final ChunkExtractor map = new ChunkExtractor();
 	private final long[] tickNanos = new long[TICK_SAMPLES];
+	private final Map<String, Map<String, Messages.MarkEntry>> autoMarks = new HashMap<>();
+	private final Map<String, Integer> markScanCursors = new HashMap<>();
 	private int tickIndex;
 	private int tickSamples;
 
 	private LocalServer server;
 	private boolean inGame;
 	private boolean slotsReady;
+	private boolean wasDead;
+	private boolean marksDirty;
 	private int syncId;
 	private long lastWorldAt;
 	private long lastPlayerAt;
 	private long lastInventoryAt;
 	private long lastEntitiesAt;
+	private long lastMarksAt;
 	private volatile String worldLabel = "";
 	private volatile String currentWorldKey = "";
+
+	private static int[][] buildScanOffsets() {
+		List<int[]> offsets = new ArrayList<>();
+		for (int dz = -MARK_SCAN_RADIUS; dz <= MARK_SCAN_RADIUS; dz++) {
+			for (int dx = -MARK_SCAN_RADIUS; dx <= MARK_SCAN_RADIUS; dx++) {
+				if (dx * dx + dz * dz <= MARK_SCAN_RADIUS * MARK_SCAN_RADIUS) {
+					offsets.add(new int[] {dx, dz, dx * dx + dz * dz});
+				}
+			}
+		}
+		offsets.sort((a, b) -> Integer.compare(a[2], b[2]));
+		int[][] out = new int[offsets.size()][];
+		for (int i = 0; i < out.length; i++) {
+			out[i] = new int[] {offsets.get(i)[0], offsets.get(i)[1]};
+		}
+		return out;
+	}
 
 	GameCollector(ModConfig config) {
 		this.config = config;
@@ -89,6 +133,7 @@ final class GameCollector implements LocalServer.Listener {
 	@Override
 	public void onSessionReady(LocalServer.ClientSession session) {
 		pending.add(new PendingSync(session, Protocol.SYNC_WORLD | Protocol.SYNC_PLAYER | Protocol.SYNC_INVENTORY));
+		marksDirty = true;
 		MineSideClient.LOGGER.info("Téléphone prêt: {} ({})", session.deviceName, session.shortId());
 	}
 
@@ -109,6 +154,18 @@ final class GameCollector implements LocalServer.Listener {
 			}
 			pending.add(new PendingSync(session, wanted));
 		}
+	}
+
+	@Override
+	public void onSendChat(LocalServer.ClientSession session, String text) {
+		if (text == null) {
+			return;
+		}
+		String clean = text.replace('\n', ' ').replace('\r', ' ').trim();
+		if (clean.isEmpty() || clean.length() > MAX_CHAT_CHARS || clean.startsWith("/")) {
+			return;
+		}
+		pendingChat.offer(clean);
 	}
 
 	@Override
@@ -181,10 +238,23 @@ final class GameCollector implements LocalServer.Listener {
 			inGame = true;
 			slotsReady = false;
 			sentSlots.clear();
+			wasDead = false;
 			lastWorldAt = 0L;
 			lastPlayerAt = 0L;
 			lastInventoryAt = 0L;
 			lastEntitiesAt = 0L;
+			lastMarksAt = 0L;
+		}
+		// Chat du téléphone -> chat Minecraft (toujours sur le thread client).
+		String chat;
+		while ((chat = pendingChat.poll()) != null) {
+			try {
+				if (mc.player != null && mc.player.connection != null) {
+					mc.player.connection.sendChat(chat);
+				}
+			} catch (Throwable ignored) {
+				// chat indisponible (déconnexion en cours)
+			}
 		}
 		List<LocalServer.ClientSession> sessions = server.readySessions();
 
@@ -201,7 +271,7 @@ final class GameCollector implements LocalServer.Listener {
 				lastWorldAt = now;
 			}
 			if ((flags & Protocol.SYNC_PLAYER) != 0) {
-				server.send(session, Protocol.PLAYER_STATE, LocalServer.encode(buildPlayer(player)));
+				server.send(session, Protocol.PLAYER_STATE, LocalServer.encode(buildPlayer(level, player)));
 				lastPlayerAt = now;
 			}
 			if ((flags & Protocol.SYNC_INVENTORY) != 0 && session.subscriptions.inventoryEnabled()) {
@@ -222,7 +292,7 @@ final class GameCollector implements LocalServer.Listener {
 			lastWorldAt = now;
 		}
 		if (now - lastPlayerAt >= 1000L / rate) {
-			byte[] payload = LocalServer.encode(buildPlayer(player));
+			byte[] payload = LocalServer.encode(buildPlayer(level, player));
 			for (LocalServer.ClientSession session : sessions) {
 				server.send(session, Protocol.PLAYER_STATE, payload);
 			}
@@ -250,8 +320,18 @@ final class GameCollector implements LocalServer.Listener {
 			}
 			lastEntitiesAt = now;
 		}
+		String dimension = level.dimension().identifier().toString();
+		// Points automatiques : mort du joueur, lit/ancre, portails, bannières, magnétites.
+		trackDeath(player, currentWorldKey, dimension);
+		scanMarks(level, player, currentWorldKey, dimension);
+		if (marksDirty || now - lastMarksAt >= MARKS_PUSH_MS) {
+			sendAutoMarks(sessions, currentWorldKey, dimension);
+			lastMarksAt = now;
+			marksDirty = false;
+		}
 		if (config.mapStreaming == 1) {
-			map.tick(level, player, sessions, server, currentWorldKey, level.dimension().identifier().toString());
+			boolean skyAccess = seesSky(level, player);
+			map.tick(level, player, sessions, server, currentWorldKey, dimension, skyAccess);
 		}
 	}
 
@@ -427,8 +507,155 @@ final class GameCollector implements LocalServer.Listener {
 				difficulty, level.getSeaLevel(), seed);
 	}
 
+	private void trackDeath(LocalPlayer player, String worldKey, String dimension) {
+		boolean dead = player.isDeadOrDying() || player.getHealth() <= 0.0f;
+		if (dead && !wasDead && !worldKey.isBlank()) {
+			String storeKey = worldKey + "|" + dimension;
+			Map<String, Messages.MarkEntry> store = autoMarks.computeIfAbsent(storeKey, k -> new LinkedHashMap<>());
+			int deaths = 0;
+			for (Messages.MarkEntry m : store.values()) {
+				if (m.kind() == Protocol.MARK_DEATH) {
+					deaths++;
+				}
+			}
+			double x = player.getX();
+			double y = player.getY();
+			double z = player.getZ();
+			String key = "d#" + Math.floorDiv((int) Math.floor(x), 4) + "," + Math.floorDiv((int) Math.floor(y), 4)
+					+ "," + Math.floorDiv((int) Math.floor(z), 4);
+			if (!store.containsKey(key)) {
+				putMark(store, key, new Messages.MarkEntry(Protocol.MARK_DEATH, x, y, z, "Mort " + (deaths + 1)));
+			}
+		}
+		wasDead = dead;
+	}
+
+	private void putMark(Map<String, Messages.MarkEntry> store, String key, Messages.MarkEntry mark) {
+		if (store.containsKey(key)) {
+			return;
+		}
+		while (store.size() >= MAX_AUTO_MARKS) {
+			var it = store.entrySet().iterator();
+			if (it.hasNext()) {
+				it.next();
+				it.remove();
+			} else {
+				break;
+			}
+		}
+		store.put(key, mark);
+		marksDirty = true;
+	}
+
+	/** Scanne un chunk chargé par tick (rayon 6 chunks) : bannières, portails, magnétites, lits/ancres. */
+	private void scanMarks(ClientLevel level, LocalPlayer player, String worldKey, String dimension) {
+		if (worldKey.isBlank()) {
+			return;
+		}
+		int pcx = Math.floorDiv((int) Math.floor(player.getX()), 16);
+		int pcz = Math.floorDiv((int) Math.floor(player.getZ()), 16);
+		String storeKey = worldKey + "|" + dimension;
+		int cursor = markScanCursors.getOrDefault(storeKey, 0);
+		markScanCursors.put(storeKey, cursor + 1);
+		int[] off = SCAN_OFFSETS[Math.floorMod(cursor, SCAN_OFFSETS.length)];
+		ChunkAccess access = level.getChunk(pcx + off[0], pcz + off[1], ChunkStatus.FULL, false);
+		if (!(access instanceof LevelChunk chunk)) {
+			return;
+		}
+		Map<String, Messages.MarkEntry> store = autoMarks.computeIfAbsent(storeKey, k -> new LinkedHashMap<>());
+		int baseX = chunk.getPos().getMinBlockX();
+		int baseZ = chunk.getPos().getMinBlockZ();
+		for (BlockEntity be : chunk.getBlockEntities().values()) {
+			if (be instanceof BannerBlockEntity banner) {
+				BlockPos p = be.getBlockPos();
+				String custom = "";
+				try {
+					var cn = banner.getCustomName();
+					if (cn != null) {
+						custom = cn.getString();
+					}
+				} catch (Throwable ignored) {
+					// nom illisible
+				}
+				String name = custom.isBlank() ? "Bannière" : truncate(custom, 48);
+				String key = "b#" + p.getX() + "," + p.getY() + "," + p.getZ();
+				putMark(store, key, new Messages.MarkEntry(Protocol.MARK_BANNER, p.getX() + 0.5, p.getY(),
+						p.getZ() + 0.5, name));
+			}
+		}
+		LevelChunkSection[] sections = chunk.getSections();
+		int minY = chunk.getMinY();
+		for (int si = 0; si < sections.length; si++) {
+			LevelChunkSection sec = sections[si];
+			if (sec == null || sec.hasOnlyAir() || !sec.maybeHas(STRUCTURE_PREDICATE)) {
+				continue;
+			}
+			int baseY = minY + (si << 4);
+			for (int ly = 0; ly < 16; ly++) {
+				for (int lz = 0; lz < 16; lz++) {
+					for (int lx = 0; lx < 16; lx++) {
+						BlockState st = sec.getBlockState(lx, ly, lz);
+						if (st.isAir()) {
+							continue;
+						}
+						int wx = baseX + lx;
+						int wy = baseY + ly;
+						int wz = baseZ + lz;
+						if (st.is(Blocks.NETHER_PORTAL)) {
+							String key = "p#" + Math.floorDiv(wx, 4) + "," + Math.floorDiv(wy, 4) + ","
+									+ Math.floorDiv(wz, 4);
+							putMark(store, key, new Messages.MarkEntry(Protocol.MARK_PORTAL, wx + 0.5, wy, wz + 0.5,
+									"Portail du Nether"));
+						} else if (st.is(Blocks.LODESTONE)) {
+							String key = "l#" + wx + "," + wy + "," + wz;
+							putMark(store, key, new Messages.MarkEntry(Protocol.MARK_LODESTONE, wx + 0.5, wy, wz + 0.5,
+									"Magnétite"));
+						} else if (st.is(Blocks.RESPAWN_ANCHOR) || st.getBlock() instanceof BedBlock) {
+							String key = "r#" + Math.floorDiv(wx, 4) + "," + Math.floorDiv(wy, 4) + ","
+									+ Math.floorDiv(wz, 4);
+							String name = st.is(Blocks.RESPAWN_ANCHOR) ? "Ancre de réapparition" : "Lit";
+							putMark(store, key, new Messages.MarkEntry(Protocol.MARK_RESPAWN, wx + 0.5, wy, wz + 0.5,
+									name));
+						}
+					}
+				}
+			}
+		}
+	}
+
+	private void sendAutoMarks(List<LocalServer.ClientSession> sessions, String worldKey, String dimension) {
+		if (worldKey.isBlank()) {
+			return;
+		}
+		Map<String, List<Messages.MarkEntry>> byDim = new LinkedHashMap<>();
+		byDim.put(dimension, new ArrayList<>());
+		String prefix = worldKey + "|";
+		for (Map.Entry<String, Map<String, Messages.MarkEntry>> e : autoMarks.entrySet()) {
+			if (!e.getKey().startsWith(prefix)) {
+				continue;
+			}
+			String dim = e.getKey().substring(prefix.length());
+			byDim.computeIfAbsent(dim, k -> new ArrayList<>()).addAll(e.getValue().values());
+		}
+		for (Map.Entry<String, List<Messages.MarkEntry>> e : byDim.entrySet()) {
+			byte[] payload = LocalServer.encode(new Messages.AutoMarks(e.getKey(), List.copyOf(e.getValue())));
+			for (LocalServer.ClientSession session : sessions) {
+				server.send(session, Protocol.AUTO_MARKS, payload);
+			}
+		}
+	}
+
+	private static boolean seesSky(ClientLevel level, LocalPlayer player) {
+		try {
+			return level.canSeeSky(BlockPos.containing(player.getX(), player.getEyeY(), player.getZ()));
+		} catch (Throwable ignored) {
+			return true;
+		}
+	}
+
 	private Messages.Entities buildEntities(ClientLevel level, LocalPlayer player) {
 		List<Messages.EntityEntry> list = new ArrayList<>();
+		List<Messages.EntityExtra> extras = new ArrayList<>();
 		String dimension = level.dimension().identifier().toString();
 		double px = player.getX();
 		double pz = player.getZ();
@@ -465,16 +692,32 @@ final class GameCollector implements LocalServer.Listener {
 				flags |= Protocol.ENTITY_BOSS;
 			}
 			String name = isPlayer ? truncate(entity.getName().getString(), 48) : "";
-			list.add(new com.masira.mineside.protocol.Messages.EntityEntry(entity.getId(), ex, entity.getY(), ez, typeId,
-					flags, name));
+			int teamColor = 0xFFFFFF;
+			try {
+				teamColor = entity.getTeamColor() & 0xFFFFFF;
+			} catch (Throwable ignored) {
+				// couleur d'équipe indisponible
+			}
+			String detail = "";
+			if (isItem) {
+				ItemStack stack = ((ItemEntity) entity).getItem();
+				if (stack != null && !stack.isEmpty()) {
+					Identifier itemKey = BuiltInRegistries.ITEM.getKey(stack.getItem());
+					if (itemKey != null) {
+						detail = itemKey.toString();
+					}
+				}
+			}
+			list.add(new Messages.EntityEntry(entity.getId(), ex, entity.getY(), ez, typeId, flags, name));
+			extras.add(new Messages.EntityExtra(teamColor, detail));
 			if (list.size() >= Messages.Entities.MAX_ENTITIES) {
 				break;
 			}
 		}
-		return new Messages.Entities(dimension, List.copyOf(list));
+		return new Messages.Entities(dimension, List.copyOf(list), List.copyOf(extras));
 	}
 
-	private static Messages.PlayerState buildPlayer(LocalPlayer player) {
+	private static Messages.PlayerState buildPlayer(ClientLevel level, LocalPlayer player) {
 		int flags = 0;
 		if (player.isSprinting()) {
 			flags |= Protocol.PLAYER_SPRINTING;
@@ -519,7 +762,7 @@ final class GameCollector implements LocalServer.Listener {
 				player.getXRot(), player.getHealth(), player.getMaxHealth(), player.getAbsorptionAmount(),
 				clamp(food.getFoodLevel(), 0, 255), food.getSaturationLevel(), clamp(player.getArmorValue(), 0, 255),
 				player.experienceLevel, player.experienceProgress, clamp(player.getAirSupply(), 0, 65535),
-				List.copyOf(effects));
+				List.copyOf(effects), seesSky(level, player) ? 1 : 0);
 	}
 
 	// ------------------------------------------------------------ utilitaires

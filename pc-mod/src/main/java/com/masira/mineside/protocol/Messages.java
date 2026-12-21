@@ -159,7 +159,12 @@ public final class Messages {
 	 * 256 colonnes fixes de 6 octets : i16 topY, u16 paletteIndex, u8 biomeIndex, u8 colFlags (ordre z*16+x).
 	 */
 	public record MapChunk(String dimension, int chunkX, int chunkZ, int kind, List<PaletteEntry> palette,
-			List<BiomeEntry> biomes, byte[] columns) {
+			List<BiomeEntry> biomes, byte[] columns, int y) {
+		public MapChunk(String dimension, int chunkX, int chunkZ, int kind, List<PaletteEntry> palette,
+				List<BiomeEntry> biomes, byte[] columns) {
+			this(dimension, chunkX, chunkZ, kind, palette, biomes, columns, 0);
+		}
+
 		public void encode(PayloadWriter w) {
 			w.writeString(dimension).writeI32(chunkX).writeI32(chunkZ).writeU8(kind);
 			w.writeVarInt(palette.size());
@@ -171,6 +176,7 @@ public final class Messages {
 				b.encode(w);
 			}
 			w.writeRaw(columns);
+			w.writeI32(y); // champ ajouté en fin de payload (v1) : tranche Y (grottes)
 		}
 
 		public static MapChunk decode(PayloadReader r) {
@@ -193,24 +199,31 @@ public final class Messages {
 				biomes.add(BiomeEntry.decode(r));
 			}
 			byte[] columns = r.readRaw(Protocol.MAP_COLUMNS * Protocol.MAP_COLUMN_BYTES);
-			return new MapChunk(dimension, chunkX, chunkZ, kind, List.copyOf(palette), List.copyOf(biomes), columns);
+			int y = r.remaining() >= 4 ? r.readI32() : 0;
+			return new MapChunk(dimension, chunkX, chunkZ, kind, List.copyOf(palette), List.copyOf(biomes), columns, y);
 		}
 	}
 
-	public record ChunkUnload(String dimension, int chunkX, int chunkZ, int kind) {
+	public record ChunkUnload(String dimension, int chunkX, int chunkZ, int kind, int y) {
 		public ChunkUnload(String dimension, int chunkX, int chunkZ) {
-			this(dimension, chunkX, chunkZ, Protocol.MAP_KIND_SURFACE);
+			this(dimension, chunkX, chunkZ, Protocol.MAP_KIND_SURFACE, 0);
+		}
+
+		public ChunkUnload(String dimension, int chunkX, int chunkZ, int kind) {
+			this(dimension, chunkX, chunkZ, kind, 0);
 		}
 
 		public void encode(PayloadWriter w) {
 			w.writeString(dimension).writeI32(chunkX).writeI32(chunkZ).writeU8(kind);
+			w.writeI32(y); // champ ajouté en fin de payload (v1) : tranche Y (grottes)
 		}
 
 		public static ChunkUnload decode(PayloadReader r) {
 			String dimension = r.readString();
 			int chunkX = r.readI32(), chunkZ = r.readI32();
 			int kind = r.remaining() >= 1 ? r.readU8() : Protocol.MAP_KIND_SURFACE;
-			return new ChunkUnload(dimension, chunkX, chunkZ, kind);
+			int y = r.remaining() >= 4 ? r.readI32() : 0;
+			return new ChunkUnload(dimension, chunkX, chunkZ, kind, y);
 		}
 	}
 
@@ -226,14 +239,34 @@ public final class Messages {
 		}
 	}
 
+	/** Métadonnées ajoutées en fin de ENTITIES : couleur d'équipe (RGB 0xFFFFFF = aucune) et détail (id d'objet pour un item). */
+	public record EntityExtra(int teamColor, String detail) {
+		public void encode(PayloadWriter w) {
+			w.writeI32(teamColor).writeString(detail);
+		}
+
+		public static EntityExtra decode(PayloadReader r) {
+			return new EntityExtra(r.readI32(), r.readString());
+		}
+	}
+
 	/** Instantané périodique des entités autour du joueur (message ENTITIES). */
-	public record Entities(String dimension, List<EntityEntry> entities) {
+	public record Entities(String dimension, List<EntityEntry> entities, List<EntityExtra> extras) {
 		public static final int MAX_ENTITIES = 128;
+
+		public Entities(String dimension, List<EntityEntry> entities) {
+			this(dimension, entities, List.of());
+		}
 
 		public void encode(PayloadWriter w) {
 			w.writeString(dimension).writeVarInt(entities.size());
 			for (EntityEntry e : entities) {
 				e.encode(w);
+			}
+			int n = extras.size();
+			w.writeVarInt(n);
+			for (int i = 0; i < n; i++) {
+				extras.get(i).encode(w);
 			}
 		}
 
@@ -247,7 +280,53 @@ public final class Messages {
 			for (int i = 0; i < n; i++) {
 				list.add(EntityEntry.decode(r));
 			}
-			return new Entities(dimension, List.copyOf(list));
+			List<EntityExtra> extras = new ArrayList<>();
+			if (r.remaining() >= 1) {
+				int m = r.readVarInt();
+				if (m < 0 || m > MAX_ENTITIES) {
+					throw new ProtocolException("Trop d'extras d'entités: " + m);
+				}
+				for (int i = 0; i < m; i++) {
+					extras.add(EntityExtra.decode(r));
+				}
+			}
+			return new Entities(dimension, List.copyOf(list), List.copyOf(extras));
+		}
+	}
+
+	/** Point automatique découvert côté mod (mort, lit/ancre, portail, bannière, magnétite). */
+	public record MarkEntry(int kind, double x, double y, double z, String name) {
+		public void encode(PayloadWriter w) {
+			w.writeU8(kind).writeF64(x).writeF64(y).writeF64(z).writeString(name);
+		}
+
+		public static MarkEntry decode(PayloadReader r) {
+			return new MarkEntry(r.readU8(), r.readF64(), r.readF64(), r.readF64(), r.readString());
+		}
+	}
+
+	/** Liste de points automatiques d'une dimension (message AUTO_MARKS). */
+	public record AutoMarks(String dimension, List<MarkEntry> marks) {
+		public static final int MAX_MARKS = 256;
+
+		public void encode(PayloadWriter w) {
+			w.writeString(dimension).writeVarInt(marks.size());
+			for (MarkEntry m : marks) {
+				m.encode(w);
+			}
+		}
+
+		public static AutoMarks decode(PayloadReader r) {
+			String dimension = r.readString();
+			int n = r.readVarInt();
+			if (n < 0 || n > MAX_MARKS) {
+				throw new ProtocolException("Trop de points automatiques: " + n);
+			}
+			List<MarkEntry> list = new ArrayList<>(n);
+			for (int i = 0; i < n; i++) {
+				list.add(MarkEntry.decode(r));
+			}
+			return new AutoMarks(dimension, List.copyOf(list));
 		}
 	}
 
@@ -263,7 +342,14 @@ public final class Messages {
 
 	public record PlayerState(int flags, double x, double y, double z, float yaw, float pitch,
 			float health, float maxHealth, float absorption, int food, float saturation, int armor,
-			int xpLevel, float xpProgress, int air, List<Effect> effects) {
+			int xpLevel, float xpProgress, int air, List<Effect> effects, int skyAccess) {
+		public PlayerState(int flags, double x, double y, double z, float yaw, float pitch,
+				float health, float maxHealth, float absorption, int food, float saturation, int armor,
+				int xpLevel, float xpProgress, int air, List<Effect> effects) {
+			this(flags, x, y, z, yaw, pitch, health, maxHealth, absorption, food, saturation, armor, xpLevel,
+					xpProgress, air, effects, 0);
+		}
+
 		public void encode(PayloadWriter w) {
 			w.writeI32(flags).writeF64(x).writeF64(y).writeF64(z).writeF32(yaw).writeF32(pitch)
 					.writeF32(health).writeF32(maxHealth).writeF32(absorption)
@@ -273,6 +359,7 @@ public final class Messages {
 			for (Effect e : effects) {
 				e.encode(w);
 			}
+			w.writeU8(skyAccess); // champ ajouté en fin de payload (v1) : 1 si le joueur voit le ciel
 		}
 
 		public static PlayerState decode(PayloadReader r) {
@@ -294,8 +381,9 @@ public final class Messages {
 			for (int i = 0; i < n; i++) {
 				effects.add(Effect.decode(r));
 			}
+			int skyAccess = r.remaining() >= 1 ? r.readU8() : 0;
 			return new PlayerState(flags, x, y, z, yaw, pitch, health, maxHealth, absorption, food, saturation, armor,
-					xpLevel, xpProgress, air, List.copyOf(effects));
+					xpLevel, xpProgress, air, List.copyOf(effects), skyAccess);
 		}
 	}
 
@@ -356,15 +444,23 @@ public final class Messages {
 	// ---------------------------------------------------------------- commandes téléphone
 
 	public record Subscriptions(boolean mapEnabled, int mapRadiusChunks, int stateRateHz, boolean eventsEnabled,
-			boolean inventoryEnabled, int mapMode, boolean entitiesEnabled) {
+			boolean inventoryEnabled, int mapMode, boolean entitiesEnabled, int mapY) {
+		public Subscriptions(boolean mapEnabled, int mapRadiusChunks, int stateRateHz, boolean eventsEnabled,
+				boolean inventoryEnabled, int mapMode, boolean entitiesEnabled) {
+			this(mapEnabled, mapRadiusChunks, stateRateHz, eventsEnabled, inventoryEnabled, mapMode, entitiesEnabled,
+					Protocol.MAP_Y_AUTO);
+		}
+
 		public Subscriptions(boolean mapEnabled, int mapRadiusChunks, int stateRateHz, boolean eventsEnabled,
 				boolean inventoryEnabled) {
-			this(mapEnabled, mapRadiusChunks, stateRateHz, eventsEnabled, inventoryEnabled, Protocol.MAP_KIND_SURFACE, false);
+			this(mapEnabled, mapRadiusChunks, stateRateHz, eventsEnabled, inventoryEnabled, Protocol.MAP_KIND_SURFACE,
+					false, Protocol.MAP_Y_AUTO);
 		}
 
 		public void encode(PayloadWriter w) {
 			w.writeBool(mapEnabled).writeU8(mapRadiusChunks).writeU16(stateRateHz).writeBool(eventsEnabled)
 					.writeBool(inventoryEnabled).writeU8(mapMode).writeBool(entitiesEnabled);
+			w.writeI32(mapY); // champ ajouté en fin de payload (v1) : tranche Y demandée (grottes)
 		}
 
 		public static Subscriptions decode(PayloadReader r) {
@@ -375,21 +471,27 @@ public final class Messages {
 			boolean inventory = r.readBool();
 			int mapMode = r.remaining() >= 1 ? r.readU8() : Protocol.MAP_KIND_SURFACE;
 			boolean entities = r.remaining() >= 1 ? r.readBool() : false;
-			Subscriptions s = new Subscriptions(mapEnabled, radius, rate, events, inventory, mapMode, entities);
+			int mapY = r.remaining() >= 4 ? r.readI32() : Protocol.MAP_Y_AUTO;
+			Subscriptions s = new Subscriptions(mapEnabled, radius, rate, events, inventory, mapMode, entities, mapY);
 			if (s.stateRateHz() < 1 || s.stateRateHz() > 10) {
 				throw new ProtocolException("stateRateHz hors bornes: " + s.stateRateHz());
 			}
 			if (s.mapRadiusChunks() > 32) {
 				throw new ProtocolException("mapRadiusChunks hors bornes: " + s.mapRadiusChunks());
 			}
-			if (s.mapMode() != Protocol.MAP_KIND_SURFACE && s.mapMode() != Protocol.MAP_KIND_CAVE) {
+			if (s.mapMode() != Protocol.MAP_KIND_SURFACE && s.mapMode() != Protocol.MAP_KIND_CAVE
+					&& s.mapMode() != Protocol.MAP_KIND_AUTO) {
 				throw new ProtocolException("mapMode inconnu: " + s.mapMode());
+			}
+			if (s.mapMode() != Protocol.MAP_KIND_CAVE && s.mapY() != Protocol.MAP_Y_AUTO && s.mapY() != 0) {
+				throw new ProtocolException("mapY inattendu: " + s.mapY());
 			}
 			return s;
 		}
 
 		public static Subscriptions defaults() {
-			return new Subscriptions(false, 0, 10, false, true, Protocol.MAP_KIND_SURFACE, false);
+			return new Subscriptions(false, 0, 10, false, true, Protocol.MAP_KIND_SURFACE, false,
+					Protocol.MAP_Y_AUTO);
 		}
 	}
 
@@ -400,6 +502,16 @@ public final class Messages {
 
 		public static RequestSync decode(PayloadReader r) {
 			return new RequestSync(r.readU8());
+		}
+	}
+
+	public record SendChat(String text) {
+		public void encode(PayloadWriter w) {
+			w.writeString(text);
+		}
+
+		public static SendChat decode(PayloadReader r) {
+			return new SendChat(r.readString());
 		}
 	}
 }

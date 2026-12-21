@@ -231,7 +231,27 @@ class ProtocolTest {
         )
 
         val unload = Messages.ChunkUnload("minecraft:overworld", 1, -2)
-        assertEquals("00136d696e6563726166743a6f766572776f726c6400000001fffffffe00", FrameCodec.hex(encode { unload.encode(it) }))
+        assertEquals("00136d696e6563726166743a6f766572776f726c6400000001fffffffe0000000000", FrameCodec.hex(encode { unload.encode(it) }))
+
+        val sub = Messages.Subscriptions(true, 8, 10, false, true, Protocol.MAP_KIND_CAVE, true, -32)
+        assertEquals(sub, roundTrip(encode { sub.encode(it) }, Messages.Subscriptions::decode))
+
+        val entities = Messages.Entities(
+            "minecraft:overworld",
+            listOf(Messages.EntityEntry(42, 12.5, 64.0, -3.25, "minecraft:zombie", Protocol.ENTITY_HOSTILE, "")),
+            listOf(Messages.EntityExtra(0x55FFFF, "")),
+        )
+        assertEquals(entities, roundTrip(encode { entities.encode(it) }, Messages.Entities::decode))
+
+        val marks = Messages.AutoMarks(
+            "minecraft:overworld",
+            listOf(Messages.MarkEntry(Protocol.MARK_DEATH, 1.0, 64.0, -2.0, "Mort")),
+        )
+        assertEquals(marks, roundTrip(encode { marks.encode(it) }, Messages.AutoMarks::decode))
+        assertEquals(
+            Messages.SendChat("salut"),
+            roundTrip(encode { Messages.SendChat("salut").encode(it) }, Messages.SendChat::decode),
+        )
     }
 
     @Test

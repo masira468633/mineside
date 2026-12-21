@@ -88,6 +88,7 @@ class MapTileTest {
         )
         val tile = ChunkTile.from(mc)
         assertEquals(Protocol.MAP_KIND_CAVE, tile.kind)
+        assertEquals(0, tile.sliceY)
         fun lum(c: Int) = ((c shr 16) and 0xFF) + ((c shr 8) and 0xFF) + (c and 0xFF)
         val wall = tile.colors[0]
         val open = tile.colors[1]

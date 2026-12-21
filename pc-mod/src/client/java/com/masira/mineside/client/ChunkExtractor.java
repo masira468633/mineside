@@ -1,7 +1,6 @@
 package com.masira.mineside.client;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,17 +23,42 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.material.MapColor;
 
 /**
- * Extraction des colonnes de carte (surface et coupe grotte autour du joueur) pour la carte (P2+).
- * Tourne uniquement sur le thread client, à raison d'un chunk (nouveau ou vérifié) toutes les 50 ms,
- * uniquement pour les sessions qui ont la carte active. Aucune génération ni chargement de chunk :
- * seuls les chunks déjà chargés côté client sont lus. Les constructions (blocs modifiés) sont détectées
- * par comparaison d'empreinte du payload et renvoyées sous forme de MAP_CHUNK mis à jour.
+ * Extraction des colonnes de carte (surface et tranches de profondeur autour du joueur) pour la carte (P2/P3).
+ * Tourne uniquement sur le thread client, à raison d'un chunk (nouveau ou vérifié) toutes les 50 ms, uniquement
+ * pour les sessions qui ont la carte active. Aucune génération ni chargement de chunk : seuls les chunks déjà
+ * chargés côté client sont lus. Les constructions (blocs modifiés) sont détectées par comparaison d'empreinte du
+ * payload et renvoyées sous forme de MAP_CHUNK mis à jour. Les chunks les plus proches du joueur sont servis en
+ * priorité ; la vérification des chunks déjà envoyés tourne en continu (round-robin par anneaux de distance).
  */
 final class ChunkExtractor {
 	private static final long MAP_INTERVAL_NS = 50_000_000L; // 1 chunk / 50 ms
+	private static final int MAX_RADIUS = 32;
 	private static final int MAX_PALETTE = Protocol.MAP_MAX_PALETTE - 2;
 	private static final int MAX_BIOMES = Protocol.MAP_MAX_BIOMES - 1;
 	private static final String FALLBACK_BLOCK = "__other__";
+
+	private static final int[] SPIRAL_X;
+	private static final int[] SPIRAL_Z;
+
+	static {
+		List<int[]> offsets = new ArrayList<>();
+		for (int dz = -MAX_RADIUS; dz <= MAX_RADIUS; dz++) {
+			for (int dx = -MAX_RADIUS; dx <= MAX_RADIUS; dx++) {
+				int d2 = dx * dx + dz * dz;
+				if (d2 <= MAX_RADIUS * MAX_RADIUS) {
+					offsets.add(new int[] {dx, dz, d2});
+				}
+			}
+		}
+		offsets.sort((a, b) -> a[2] != b[2] ? Integer.compare(a[2], b[2])
+				: Integer.compare(Math.abs(a[0]) + Math.abs(a[1]), Math.abs(b[0]) + Math.abs(b[1])));
+		SPIRAL_X = new int[offsets.size()];
+		SPIRAL_Z = new int[offsets.size()];
+		for (int i = 0; i < offsets.size(); i++) {
+			SPIRAL_X[i] = offsets.get(i)[0];
+			SPIRAL_Z[i] = offsets.get(i)[1];
+		}
+	}
 
 	private long lastAttemptNs;
 	private long chunksSent;
@@ -45,6 +69,7 @@ final class ChunkExtractor {
 	private long totalExtractNanos;
 	private long lastExtractNanos;
 	private long refreshCursor;
+	private int refreshTurn;
 	private String lastWorldKey = "";
 
 	void resetStatsTotals() {
@@ -96,9 +121,14 @@ final class ChunkExtractor {
 		session.chunkHashes.clear();
 	}
 
-	/** Clé logique d'un mode de carte : dimension + type (surface/grotte) + tranche Y pour les grottes. */
-	private static String modeKey(String dimension, int kind, int yBucket) {
-		return kind == Protocol.MAP_KIND_CAVE ? dimension + "|" + kind + "|" + yBucket : dimension + "|0";
+	/** Clé logique d'un mode de carte : dimension + type (surface/grotte) + tranche Y (pas de 16) pour les grottes. */
+	private static String modeKey(String dimension, int kind, int sliceY) {
+		return kind == Protocol.MAP_KIND_CAVE ? dimension + "|" + kind + "|" + Math.floorDiv(sliceY, 16) : dimension + "|0";
+	}
+
+	private static String dimOfKey(String key) {
+		int i = key.indexOf('|');
+		return i < 0 ? key : key.substring(0, i);
 	}
 
 	private static int kindOfKey(String key) {
@@ -111,6 +141,19 @@ final class ChunkExtractor {
 			return Integer.parseInt(key.substring(start + 1, i));
 		} catch (NumberFormatException e) {
 			return Protocol.MAP_KIND_SURFACE;
+		}
+	}
+
+	private static int sliceYOfKey(String key) {
+		int i = key.lastIndexOf('|');
+		int start = key.lastIndexOf('|', i - 1);
+		if (start < 0 || i < 0) {
+			return 0;
+		}
+		try {
+			return Integer.parseInt(key.substring(i + 1)) * 16;
+		} catch (NumberFormatException e) {
+			return 0;
 		}
 	}
 
@@ -127,8 +170,44 @@ final class ChunkExtractor {
 		return h;
 	}
 
+	/** Mode effectif d'un abonnement : AUTO bascule en grotte dès que le joueur ne voit plus le ciel. */
+	private static int effectiveKind(Messages.Subscriptions sub, boolean skyAccess) {
+		if (sub.mapMode() == Protocol.MAP_KIND_AUTO) {
+			return skyAccess ? Protocol.MAP_KIND_SURFACE : Protocol.MAP_KIND_CAVE;
+		}
+		return sub.mapMode() == Protocol.MAP_KIND_CAVE ? Protocol.MAP_KIND_CAVE : Protocol.MAP_KIND_SURFACE;
+	}
+
+	private static int effectiveSliceY(Messages.Subscriptions sub, int kind, int playerY) {
+		if (kind != Protocol.MAP_KIND_CAVE) {
+			return 0;
+		}
+		int y = sub.mapY() == Protocol.MAP_Y_AUTO ? playerY : sub.mapY();
+		return Math.floorDiv(y, 16) * 16;
+	}
+
+	private static final class Group {
+		final String key;
+		final int kind;
+		final int sliceY;
+		final int radius;
+		final List<LocalServer.ClientSession> sessions;
+
+		Group(String key, int kind, int sliceY, int radius, List<LocalServer.ClientSession> sessions) {
+			this.key = key;
+			this.kind = kind;
+			this.sliceY = sliceY;
+			this.radius = radius;
+			this.sessions = sessions;
+		}
+	}
+
+	private static int radiusOf(LocalServer.ClientSession session) {
+		return Math.min(session.subscriptions.mapRadiusChunks(), MAX_RADIUS);
+	}
+
 	void tick(ClientLevel level, LocalPlayer player, List<LocalServer.ClientSession> sessions, LocalServer server,
-			String worldKey, String dimension) {
+			String worldKey, String dimension, boolean skyAccess) {
 		if (sessions.isEmpty()) {
 			return;
 		}
@@ -142,31 +221,44 @@ final class ChunkExtractor {
 		int playerCx = Math.floorDiv((int) Math.floor(player.getX()), 16);
 		int playerCz = Math.floorDiv((int) Math.floor(player.getZ()), 16);
 		int playerY = (int) Math.floor(player.getY());
-		int yBucket = Math.floorDiv(playerY, 16);
 		long now = System.nanoTime();
 		boolean intervalElapsed = now - lastAttemptNs >= MAP_INTERVAL_NS;
 
-		// Sessions abonnées à la carte : assainit les modes obsolètes, calcule le rayon max.
-		int maxRadius = 0;
-		boolean anyMap = false;
-		boolean anyEntities = false;
+		// Regroupe les sessions par mode effectif (surface / tranche de grotte) et assainit les modes obsolètes.
 		Map<LocalServer.ClientSession, String> activeModes = new LinkedHashMap<>();
+		Map<String, List<LocalServer.ClientSession>> byKey = new LinkedHashMap<>();
+		Map<String, Group> groupMap = new LinkedHashMap<>();
+		int maxRadius = 0;
 		for (LocalServer.ClientSession session : sessions) {
 			Messages.Subscriptions sub = session.subscriptions;
-			if (sub.entitiesEnabled()) {
-				anyEntities = true;
-			}
 			if (sub.mapEnabled() && sub.mapRadiusChunks() > 0) {
-				anyMap = true;
-				maxRadius = Math.max(maxRadius, Math.min(sub.mapRadiusChunks(), 32));
-				activeModes.put(session, modeKey(dimension, sub.mapMode(), yBucket));
+				int kind = effectiveKind(sub, skyAccess);
+				int sliceY = effectiveSliceY(sub, kind, playerY);
+				String key = modeKey(dimension, kind, sliceY);
+				activeModes.put(session, key);
+				byKey.computeIfAbsent(key, k -> new ArrayList<>()).add(session);
+				Group existing = groupMap.get(key);
+				int r = radiusOf(session);
+				if (existing == null) {
+					groupMap.put(key, new Group(key, kind, sliceY, r, new ArrayList<>()));
+				} else if (r > existing.radius) {
+					groupMap.put(key, new Group(existing.key, existing.kind, existing.sliceY, r, existing.sessions));
+				}
+				maxRadius = Math.max(maxRadius, r);
 			}
-			// Nettoie les modes inactifs (changement surface/grotte, tranche Y, carte désactivée).
-			if (intervalElapsed) {
+		}
+		// Complète les listes de sessions de chaque groupe et nettoie les modes inactifs.
+		for (Group g : new ArrayList<>(groupMap.values())) {
+			List<LocalServer.ClientSession> members = byKey.getOrDefault(g.key, List.of());
+			groupMap.put(g.key, new Group(g.key, g.kind, g.sliceY, g.radius, members));
+		}
+		List<Group> groups = new ArrayList<>(groupMap.values());
+		if (intervalElapsed) {
+			for (LocalServer.ClientSession session : sessions) {
 				cleanupModes(session, server, activeModes.get(session));
 			}
 		}
-		if (!anyMap || maxRadius <= 0) {
+		if (groups.isEmpty() || maxRadius <= 0) {
 			return;
 		}
 		if (!intervalElapsed) {
@@ -178,178 +270,161 @@ final class ChunkExtractor {
 		unloadOutOfRange(sessions, server, dimension, activeModes, playerCx, playerCz);
 
 		// 2) Chercher le chunk non encore envoyé le plus proche du joueur (tous modes confondus).
-		int bestCx = 0;
-		int bestCz = 0;
-		int bestKind = Protocol.MAP_KIND_SURFACE;
-		int bestDist2 = Integer.MAX_VALUE;
-		ChunkAccess bestChunk = null;
-		for (int dz = -maxRadius; dz <= maxRadius; dz++) {
-			for (int dx = -maxRadius; dx <= maxRadius; dx++) {
-				int dist2 = dx * dx + dz * dz;
-				if (dist2 > maxRadius * maxRadius || dist2 >= bestDist2) {
+		int bestIdx = -1;
+		Group bestGroup = null;
+		long bestKey = 0L;
+		int maxDist2 = maxRadius * maxRadius;
+		for (int i = 0; i < SPIRAL_X.length; i++) {
+			int dx = SPIRAL_X[i];
+			int dz = SPIRAL_Z[i];
+			int dist2 = dx * dx + dz * dz;
+			if (dist2 > maxDist2) {
+				break;
+			}
+			int cx = playerCx + dx;
+			int cz = playerCz + dz;
+			long key = chunkKey(cx, cz);
+			for (Group g : groups) {
+				if (dist2 > g.radius * g.radius) {
 					continue;
 				}
-				int cx = playerCx + dx;
-				int cz = playerCz + dz;
-				long key = chunkKey(cx, cz);
-				int neededKind = -1;
-				for (int kind = Protocol.MAP_KIND_SURFACE; kind <= Protocol.MAP_KIND_CAVE; kind++) {
-					boolean needed = false;
-					for (LocalServer.ClientSession session : sessions) {
-						Messages.Subscriptions sub = session.subscriptions;
-						if (!sub.mapEnabled() || sub.mapRadiusChunks() <= 0 || sub.mapMode() != kind) {
-							continue;
-						}
-						int r = Math.min(sub.mapRadiusChunks(), 32);
-						if (dx * dx + dz * dz > r * r) {
-							continue;
-						}
-						String desired = activeModes.get(session);
-						if (desired != null && !sentSet(session, desired).contains(key)) {
-							needed = true;
-							break;
-						}
+				boolean needed = false;
+				for (LocalServer.ClientSession session : g.sessions) {
+					int r = radiusOf(session);
+					if (dist2 > r * r) {
+						continue;
 					}
-					if (needed) {
-						neededKind = kind;
+					if (!sentSet(session, g.key).contains(key)) {
+						needed = true;
 						break;
 					}
 				}
-				if (neededKind < 0) {
+				if (needed) {
+					bestIdx = i;
+					bestGroup = g;
+					bestKey = key;
+					break;
+				}
+			}
+			if (bestGroup != null) {
+				break;
+			}
+		}
+
+		if (bestGroup != null) {
+			int cx = playerCx + SPIRAL_X[bestIdx];
+			int cz = playerCz + SPIRAL_Z[bestIdx];
+			ChunkAccess chunk = level.getChunk(cx, cz, ChunkStatus.FULL, false);
+			if (chunk == null) {
+				// Chunk pas encore chargé côté client : on vérifie un chunk déjà envoyé à la place.
+				bestGroup = null;
+			} else {
+				long t0 = System.nanoTime();
+				byte[] payload;
+				try {
+					payload = LocalServer.encode(extract(level, chunk, cx, cz, dimension, bestGroup.kind, bestGroup.sliceY));
+				} catch (Throwable t) {
+					MineSideClient.LOGGER.warn("Extraction carte impossible pour ({},{}) : {}", cx, cz, t.toString());
+					return;
+				}
+				lastExtractNanos = System.nanoTime() - t0;
+				totalExtractNanos += lastExtractNanos;
+				chunksExtracted++;
+				long hash = fnv1a64(payload);
+				int dx = cx - playerCx;
+				int dz = cz - playerCz;
+				int dist2 = dx * dx + dz * dz;
+				for (LocalServer.ClientSession session : bestGroup.sessions) {
+					int r = radiusOf(session);
+					if (dist2 > r * r) {
+						continue;
+					}
+					Set<Long> sent = sentSet(session, bestGroup.key);
+					if (sent.contains(bestKey)) {
+						continue;
+					}
+					if (server.sendMap(session, Protocol.MAP_CHUNK, payload)) {
+						sent.add(bestKey);
+						session.chunkHashes.put(hashKey(bestGroup.key, bestKey), hash);
+						chunksSent++;
+					} else {
+						chunksSkipped++;
+					}
+				}
+				return;
+			}
+		}
+
+		// 3) Aucun nouveau chunk : vérification round-robin d'un chunk déjà envoyé pour détecter les constructions.
+		int total = SPIRAL_X.length;
+		for (int attempt = 0; attempt < total; attempt++) {
+			int idx = (int) ((refreshCursor++ % total + total) % total);
+			int dx = SPIRAL_X[idx];
+			int dz = SPIRAL_Z[idx];
+			if (dx * dx + dz * dz > maxDist2) {
+				continue;
+			}
+			int cx = playerCx + dx;
+			int cz = playerCz + dz;
+			long key = chunkKey(cx, cz);
+			for (int gi = 0; gi < groups.size(); gi++) {
+				Group g = groups.get((gi + refreshTurn) % groups.size());
+				int r0 = g.radius;
+				if (dx * dx + dz * dz > r0 * r0) {
+					continue;
+				}
+				List<LocalServer.ClientSession> watchers = new ArrayList<>();
+				for (LocalServer.ClientSession session : g.sessions) {
+					int r = radiusOf(session);
+					if (dx * dx + dz * dz > r * r) {
+						continue;
+					}
+					if (sentSet(session, g.key).contains(key)) {
+						watchers.add(session);
+					}
+				}
+				if (watchers.isEmpty()) {
 					continue;
 				}
 				ChunkAccess chunk = level.getChunk(cx, cz, ChunkStatus.FULL, false);
 				if (chunk == null) {
 					continue;
 				}
-				bestDist2 = dist2;
-				bestCx = cx;
-				bestCz = cz;
-				bestKind = neededKind;
-			}
-		}
-
-		if (bestChunk != null) {
-			long t0 = System.nanoTime();
-			byte[] payload;
-			try {
-				Messages.MapChunk mapChunk = extract(level, bestChunk, bestCx, bestCz, dimension, bestKind, playerY);
-				payload = LocalServer.encode(mapChunk);
-			} catch (Throwable t) {
-				MineSideClient.LOGGER.warn("Extraction carte impossible pour ({},{}) : {}", bestCx, bestCz, t.toString());
+				long t0 = System.nanoTime();
+				byte[] payload;
+				try {
+					payload = LocalServer.encode(extract(level, chunk, cx, cz, dimension, g.kind, g.sliceY));
+				} catch (Throwable t) {
+					MineSideClient.LOGGER.warn("Vérification carte impossible pour ({},{}) : {}", cx, cz, t.toString());
+					return;
+				}
+				lastExtractNanos = System.nanoTime() - t0;
+				totalExtractNanos += lastExtractNanos;
+				chunksExtracted++;
+				long hash = fnv1a64(payload);
+				refreshTurn++;
+				for (LocalServer.ClientSession session : watchers) {
+					String hk = hashKey(g.key, key);
+					Long previous = session.chunkHashes.get(hk);
+					if (previous != null && previous == hash) {
+						continue;
+					}
+					if (server.sendMap(session, Protocol.MAP_CHUNK, payload)) {
+						session.chunkHashes.put(hk, hash);
+						chunksUpdated++;
+					}
+				}
 				return;
 			}
-			lastExtractNanos = System.nanoTime() - t0;
-			totalExtractNanos += lastExtractNanos;
-			chunksExtracted++;
-			long key = chunkKey(bestCx, bestCz);
-			long hash = fnv1a64(payload);
-			for (LocalServer.ClientSession session : sessions) {
-				Messages.Subscriptions sub = session.subscriptions;
-				if (!sub.mapEnabled() || sub.mapRadiusChunks() <= 0 || sub.mapMode() != bestKind) {
-					continue;
-				}
-				int r = Math.min(sub.mapRadiusChunks(), 32);
-				int dx = bestCx - playerCx;
-				int dz = bestCz - playerCz;
-				if (dx * dx + dz * dz > r * r) {
-					continue;
-				}
-				String desired = activeModes.get(session);
-				if (desired == null) {
-					continue;
-				}
-				Set<Long> sent = sentSet(session, desired);
-				if (sent.contains(key)) {
-					continue;
-				}
-				if (server.sendMap(session, Protocol.MAP_CHUNK, payload)) {
-					sent.add(key);
-					session.chunkHashes.put(hashKey(desired, key), hash);
-					chunksSent++;
-				} else {
-					chunksSkipped++;
-				}
-			}
-			return;
-		}
-
-		// 3) Aucun nouveau chunk : vérifier un chunk déjà envoyé (round-robin) pour détecter les constructions.
-		List<int[]> offsets = new ArrayList<>();
-		for (int dz = -maxRadius; dz <= maxRadius; dz++) {
-			for (int dx = -maxRadius; dx <= maxRadius; dx++) {
-				if (dx * dx + dz * dz <= maxRadius * maxRadius) {
-					offsets.add(new int[] {dx, dz});
-				}
-			}
-		}
-		offsets.sort((a, b) -> Integer.compare(a[0] * a[0] + a[1] * a[1], b[0] * b[0] + b[1] * b[1]));
-		int total = offsets.size();
-		for (int attempt = 0; attempt < total; attempt++) {
-			int[] off = offsets.get((int) ((refreshCursor++ % total + total) % total));
-			int cx = playerCx + off[0];
-			int cz = playerCz + off[1];
-			long key = chunkKey(cx, cz);
-			// Ce chunk est-il suivi par au moins une session dans le mode courant ?
-			List<LocalServer.ClientSession> watchers = new ArrayList<>();
-			int kind = Protocol.MAP_KIND_SURFACE;
-			for (LocalServer.ClientSession session : sessions) {
-				Messages.Subscriptions sub = session.subscriptions;
-				if (!sub.mapEnabled() || sub.mapRadiusChunks() <= 0) {
-					continue;
-				}
-				int r = Math.min(sub.mapRadiusChunks(), 32);
-				if (off[0] * off[0] + off[1] * off[1] > r * r) {
-					continue;
-				}
-				String desired = activeModes.get(session);
-				if (desired == null || !sentSet(session, desired).contains(key)) {
-					continue;
-				}
-				kind = sub.mapMode();
-				watchers.add(session);
-			}
-			if (watchers.isEmpty()) {
-				continue;
-			}
-			ChunkAccess chunk = level.getChunk(cx, cz, ChunkStatus.FULL, false);
-			if (chunk == null) {
-				continue;
-			}
-			long t0 = System.nanoTime();
-			byte[] payload;
-			try {
-				payload = LocalServer.encode(extract(level, chunk, cx, cz, dimension, kind, playerY));
-			} catch (Throwable t) {
-				MineSideClient.LOGGER.warn("Vérification carte impossible pour ({},{}) : {}", cx, cz, t.toString());
-				return;
-			}
-			lastExtractNanos = System.nanoTime() - t0;
-			totalExtractNanos += lastExtractNanos;
-			chunksExtracted++;
-			long hash = fnv1a64(payload);
-			for (LocalServer.ClientSession session : watchers) {
-				String desired = activeModes.get(session);
-				if (desired == null) {
-					continue;
-				}
-				String hk = hashKey(desired, key);
-				Long previous = session.chunkHashes.get(hk);
-				if (previous != null && previous == hash) {
-					continue;
-				}
-				if (server.sendMap(session, Protocol.MAP_CHUNK, payload)) {
-					session.chunkHashes.put(hk, hash);
-					chunksUpdated++;
-				}
-			}
-			return;
 		}
 	}
 
 	/** Retire les modes obsolètes d'une session et envoie les CHUNK_UNLOAD correspondants. */
 	private void cleanupModes(LocalServer.ClientSession session, LocalServer server, String desired) {
 		if (session.sentChunks.isEmpty()) {
+			return;
+		}
+		if (desired != null && session.sentChunks.size() == 1 && session.sentChunks.containsKey(desired)) {
 			return;
 		}
 		List<String> stale = new ArrayList<>();
@@ -364,11 +439,12 @@ final class ChunkExtractor {
 				continue;
 			}
 			int kind = kindOfKey(modeKey);
-			String dimension = modeKey.contains("|") ? modeKey.substring(0, modeKey.indexOf('|')) : "";
+			int sliceY = sliceYOfKey(modeKey);
+			String dimension = dimOfKey(modeKey);
 			for (Long key : set) {
 				int cx = (int) (key >> 32);
 				int cz = (int) (long) key;
-				byte[] payload = LocalServer.encode(new Messages.ChunkUnload(dimension, cx, cz, kind));
+				byte[] payload = LocalServer.encode(new Messages.ChunkUnload(dimension, cx, cz, kind, sliceY));
 				server.sendMap(session, Protocol.CHUNK_UNLOAD, payload);
 			}
 		}
@@ -392,12 +468,13 @@ final class ChunkExtractor {
 				continue;
 			}
 			int kind = kindOfKey(modeKey);
-			String dimension = modeKey.contains("|") ? modeKey.substring(0, modeKey.indexOf('|')) : "";
+			int sliceY = sliceYOfKey(modeKey);
+			String dimension = dimOfKey(modeKey);
 			for (Long key : set) {
 				int cx = (int) (key >> 32);
 				int cz = (int) (long) key;
 				server.sendMap(session, Protocol.CHUNK_UNLOAD,
-						LocalServer.encode(new Messages.ChunkUnload(dimension, cx, cz, kind)));
+						LocalServer.encode(new Messages.ChunkUnload(dimension, cx, cz, kind, sliceY)));
 			}
 		}
 		session.chunkHashes.clear();
@@ -415,8 +492,9 @@ final class ChunkExtractor {
 			if (sent.isEmpty()) {
 				continue;
 			}
-			int radius = sub.mapEnabled() ? Math.min(sub.mapRadiusChunks(), 32) : -1;
-			int kind = sub.mapMode();
+			int radius = sub.mapEnabled() ? Math.min(sub.mapRadiusChunks(), MAX_RADIUS) : -1;
+			int kind = kindOfKey(desired);
+			int sliceY = sliceYOfKey(desired);
 			List<Long> toRemove = null;
 			for (Long key : sent) {
 				int cx = (int) (key >> 32);
@@ -438,7 +516,7 @@ final class ChunkExtractor {
 				int cz = (int) (long) key;
 				sent.remove(key);
 				session.chunkHashes.remove(hashKey(desired, key));
-				byte[] payload = LocalServer.encode(new Messages.ChunkUnload(dimension, cx, cz, kind));
+				byte[] payload = LocalServer.encode(new Messages.ChunkUnload(dimension, cx, cz, kind, sliceY));
 				if (server.sendMap(session, Protocol.CHUNK_UNLOAD, payload)) {
 					chunksUnloaded++;
 				}
@@ -457,7 +535,7 @@ final class ChunkExtractor {
 	// ------------------------------------------------------------ extraction
 
 	private static Messages.MapChunk extract(ClientLevel level, ChunkAccess chunk, int cx, int cz, String dimension,
-			int kind, int playerY) {
+			int kind, int sliceY) {
 		LevelChunkSection[] sections = chunk.getSections();
 		int minY = chunk.getMinY();
 		Map<String, Integer> paletteIndex = new LinkedHashMap<>();
@@ -470,7 +548,7 @@ final class ChunkExtractor {
 		int out = 0;
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 		boolean cave = kind == Protocol.MAP_KIND_CAVE;
-		int levelY = playerY;
+		int levelY = sliceY;
 
 		for (int lz = 0; lz < 16; lz++) {
 			for (int lx = 0; lx < 16; lx++) {
@@ -494,7 +572,7 @@ final class ChunkExtractor {
 						}
 					}
 				} else {
-					// Coupe grotte : bloc au niveau Y du joueur, sinon premier bloc plein en dessous
+					// Coupe de profondeur : bloc au niveau Y de la tranche, sinon premier bloc plein en dessous
 					// (colonne marquée MAP_COL_CAVE = cavité ouverte au-dessus du sol trouvé).
 					int si = Math.floorDiv(levelY - minY, 16);
 					if (si >= 0 && si < sections.length) {
@@ -544,7 +622,7 @@ final class ChunkExtractor {
 				} else {
 					int worldX = baseX + lx;
 					int worldZ = baseZ + lz;
-					pos.set(worldX, topY, worldZ);
+					pos.set(worldX, cave ? levelY : topY, worldZ);
 					Identifier blockKey = BuiltInRegistries.BLOCK.getKey(topState.getBlock());
 					String blockId = blockKey != null ? blockKey.toString() : "minecraft:air";
 					Integer existing = paletteIndex.get(blockId);
@@ -601,7 +679,8 @@ final class ChunkExtractor {
 		if (palette.isEmpty()) {
 			paletteIndexFor("minecraft:air", 0x202020, 0, palette, paletteIndex);
 		}
-		return new Messages.MapChunk(dimension, cx, cz, kind, List.copyOf(palette), List.copyOf(biomes), columns);
+		return new Messages.MapChunk(dimension, cx, cz, kind, List.copyOf(palette), List.copyOf(biomes), columns,
+				cave ? levelY : 0);
 	}
 
 	private static int paletteIndexFor(String blockId, int rgb, int kind, List<Messages.PaletteEntry> palette,

@@ -89,6 +89,93 @@ object McAssets {
         }
     }
 
+    /** Tête/visage 16x16 d'une entité (recadré de la texture entité du jar) pour le radar et les waypoints. */
+    fun entityFace(typeId: String): Bitmap? {
+        val path = typeId.trim().removePrefix("minecraft:").lowercase(Locale.ROOT)
+        if (path.isEmpty()) return null
+        val key = "face:$path"
+        synchronized(cache) {
+            if (cache.containsKey(key)) return cache[key]
+            var found: Bitmap? = null
+            val candidates = ArrayList<String>()
+            candidates += entityTextureCandidates(path)
+            candidates += "special/head_$path.png"
+            for (c in candidates) {
+                val tex = open(c) ?: continue
+                found = if (tex.width >= 16 && tex.height >= 16) {
+                    val crop = Bitmap.createBitmap(tex, 8, 8, 10.coerceAtMost(tex.width - 8), 10.coerceAtMost(tex.height - 8))
+                    val face = Bitmap.createBitmap(crop, 0, 0, 8, 8)
+                    if (crop !== face) crop.recycle()
+                    val scaled = Bitmap.createScaledBitmap(face, 16, 16, false)
+                    if (scaled !== face) face.recycle()
+                    scaled
+                } else {
+                    tex
+                }
+                break
+            }
+            cache[key] = found
+            return found
+        }
+    }
+
+    private fun entityTextureCandidates(path: String): List<String> {
+        val out = ArrayList<String>()
+        out += "entity/$path/$path.png"
+        out += "entity/$path.png"
+        val alias = when (path) {
+            "ender_dragon" -> listOf("entity/enderdragon/dragon.png")
+            "zombie_villager" -> listOf("entity/zombie_villager/zombie_villager.png", "entity/zombie_villager.png")
+            "iron_golem" -> listOf("entity/iron_golem/iron_golem.png", "entity/iron_golem.png")
+            "snow_golem" -> listOf("entity/snow_golem.png")
+            "wither" -> listOf("entity/wither/wither.png", "entity/wither.png")
+            "evoker", "vindicator", "pillager", "illusioner", "ravager" ->
+                listOf("entity/illager/$path.png", "entity/illager.png")
+            "witch" -> listOf("entity/witch.png")
+            "vex" -> listOf("entity/vex/vex.png", "entity/vex.png")
+            "wandering_trader" -> listOf("entity/wandering_trader.png")
+            "trader_llama" -> listOf("entity/llama/trader_llama.png")
+            "mooshroom" -> listOf("entity/cow/red_mooshroom.png", "entity/cow/mooshroom.png")
+            "brown_mooshroom" -> listOf("entity/cow/brown_mooshroom.png")
+            "zombie_horse" -> listOf("entity/horse/zombie_horse.png")
+            "skeleton_horse" -> listOf("entity/horse/skeleton_horse.png")
+            "donkey" -> listOf("entity/horse/donkey.png")
+            "mule" -> listOf("entity/horse/mule.png")
+            "horse" -> listOf("entity/horse/horse_white.png", "entity/horse/horse_brown.png")
+            "player" -> listOf("special/head_player.png")
+            "item" -> listOf("item/stone.png")
+            else -> emptyList()
+        }
+        out += alias
+        return out.distinct()
+    }
+
+    /** Icône de waypoint : noms symboliques, id d'objet ou id d'entité (visage). */
+    fun waypointIcon(icon: String): Bitmap? {
+        val key = icon.trim()
+        if (key.isEmpty()) return null
+        return when (key) {
+            "skull" -> itemIcon("minecraft:skeleton_skull")
+            "bed" -> itemIcon("minecraft:red_bed")
+            "portal" -> itemIcon("minecraft:obsidian")
+            "banner", "flag" -> itemIcon("minecraft:white_banner")
+            "lodestone" -> itemIcon("minecraft:lodestone")
+            "star" -> itemIcon("minecraft:nether_star")
+            "home" -> itemIcon("minecraft:compass")
+            "shield" -> itemIcon("minecraft:shield")
+            else -> if (key.contains(':')) {
+                val ns = key.substringBefore(':')
+                if (ns == "minecraft") {
+                    val p = key.substringAfter(':')
+                    if (p.contains("_head") || p == "player_head" || p == "skeleton_skull" || p == "wither_skeleton_skull") itemIcon(key) ?: entityFace(p)
+                    else entityFace(key)
+                } else itemIcon(key) ?: entityFace(key)
+            } else {
+                itemIcon("minecraft:$key")
+            }
+        }
+    }
+
     /** Table des 1686 icônes (path d'objet -> fichier PNG embarqué), générée par tools/extract-mc-assets.ps1. */
     private fun ensureIcons() {
         if (icons != null) return

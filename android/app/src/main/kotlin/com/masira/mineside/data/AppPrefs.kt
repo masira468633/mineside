@@ -54,6 +54,26 @@ class AppPrefs(context: Context) {
     val isPaired: Boolean
         get() = token != null && pairedDeviceId != null && pinSpkiHex != null
 
+    // Apparence de la carte et réglages radar (persistés localement).
+    var mapStyle: Int get() = sp.getInt("map_style", 0); set(v) = sp.edit().putInt("map_style", v).apply()
+    var minimapRound: Boolean get() = sp.getBoolean("map_round", true); set(v) = sp.edit().putBoolean("map_round", v).apply()
+    var minimapSize: Float get() = sp.getFloat("map_size", 1f); set(v) = sp.edit().putFloat("map_size", v).apply()
+    var mapOpacity: Float get() = sp.getFloat("map_opacity", 1f); set(v) = sp.edit().putFloat("map_opacity", v).apply()
+    var mapTextScale: Float get() = sp.getFloat("map_text_scale", 1f); set(v) = sp.edit().putFloat("map_text_scale", v).apply()
+    var mapAntialias: Boolean get() = sp.getBoolean("map_antialias", true); set(v) = sp.edit().putBoolean("map_antialias", v).apply()
+    var mapFrameColor: Int get() = sp.getInt("map_frame_color", 0xFFFFFFFF.toInt()); set(v) = sp.edit().putInt("map_frame_color", v).apply()
+    var mapHideInMenus: Boolean get() = sp.getBoolean("map_hide_menus", false); set(v) = sp.edit().putBoolean("map_hide_menus", v).apply()
+    var mapPreviewTerrain: Boolean get() = sp.getBoolean("map_preview", true); set(v) = sp.edit().putBoolean("map_preview", v).apply()
+    var radarPlayers: Boolean get() = sp.getBoolean("radar_players", true); set(v) = sp.edit().putBoolean("radar_players", v).apply()
+    var radarHostiles: Boolean get() = sp.getBoolean("radar_hostiles", true); set(v) = sp.edit().putBoolean("radar_hostiles", v).apply()
+    var radarPassives: Boolean get() = sp.getBoolean("radar_passives", true); set(v) = sp.edit().putBoolean("radar_passives", v).apply()
+    var radarItems: Boolean get() = sp.getBoolean("radar_items", true); set(v) = sp.edit().putBoolean("radar_items", v).apply()
+    var radarMax: Int get() = sp.getInt("radar_max", 64); set(v) = sp.edit().putInt("radar_max", v).apply()
+    var radarHeightFade: Boolean get() = sp.getBoolean("radar_height_fade", true); set(v) = sp.edit().putBoolean("radar_height_fade", v).apply()
+    var disabledSets: Set<String>
+        get() = sp.getStringSet("wp_disabled_sets", emptySet())?.toSet() ?: emptySet()
+        set(v) = sp.edit().putStringSet("wp_disabled_sets", v).apply()
+
     fun savePairing(newToken: ByteArray, newDeviceId: String, spkiHex: String) {
         pairedDeviceId = newDeviceId
         token = newToken

@@ -36,6 +36,8 @@ try {
             Save-Entry $e.FullName ("item/" + $Matches[1] + ".png")
         } elseif ($e.FullName -match '^assets/minecraft/textures/block/(.+)\.png$') {
             Save-Entry $e.FullName ("block/" + $Matches[1] + ".png")
+        } elseif ($e.FullName -match '^assets/minecraft/textures/entity/(.+)\.png$') {
+            Save-Entry $e.FullName ("entity/" + $Matches[1] + ".png")
         }
     }
 
@@ -240,6 +242,128 @@ try {
         $bmp.Dispose()
     }
 
+    # --- Blocs en 3D : rendu isométrique des cubes pleins à partir de leurs textures réelles ---
+    $imgCache = @{}
+    function Get-TexImg([string]$rel) {
+        if (-not $rel) { return $null }
+        if (-not $imgCache.ContainsKey($rel)) {
+            $p = Join-Path $assetDir $rel
+            if (-not (Test-Path $p)) { return $null }
+            $imgCache[$rel] = [System.Drawing.Bitmap]::FromFile($p)
+        }
+        return $imgCache[$rel]
+    }
+    function Resolve-TexRel([string]$tex) {
+        if (-not $tex) { return $null }
+        $t = ([string]$tex).Trim() -replace '^minecraft:', '' -replace '^textures/', '' -replace '\.png$', ''
+        $cands = @()
+        if ($t.StartsWith('block/') -or $t.StartsWith('item/')) { $cands += "$t.png" }
+        $base = $t -replace '^(block|item)/', ''
+        $cands += "block/$base.png"; $cands += "item/$base.png"
+        foreach ($c in $cands) {
+            if (Test-Path (Join-Path $assetDir $c)) { return $c }
+        }
+        return $null
+    }
+    function Test-FullCubeModel([string]$modelPath, [int]$depth) {
+        if (-not $modelPath -or $depth -gt 8) { return $false }
+        $j = Get-McJson "assets/minecraft/models/$modelPath.json"
+        if (-not $j) { return $false }
+        $els = $j['elements']
+        if ($els) {
+            $arr = @($els)
+            if ($arr.Count -eq 0) { return $false }
+            foreach ($el in $arr) {
+                $from = @($el['from']); $to = @($el['to'])
+                if (-not $from -or -not $to -or $from.Count -lt 3 -or $to.Count -lt 3) { return $false }
+                if ([double]$from[0] -ne 0 -or [double]$from[1] -ne 0 -or [double]$from[2] -ne 0) { return $false }
+                if ([double]$to[0] -ne 16 -or [double]$to[1] -ne 16 -or [double]$to[2] -ne 16) { return $false }
+            }
+            return $true
+        }
+        if ($j['parent']) {
+            $p = ([string]$j['parent']) -replace '^minecraft:', ''
+            return (Test-FullCubeModel $p ($depth + 1))
+        }
+        return $false
+    }
+    function New-TintAttr([int]$rgb, [double]$bright) {
+        $r = (([Math]::Max(0, [Math]::Min(255, ($rgb -shr 16) -band 0xFF))) / 255.0) * $bright
+        $g = (([Math]::Max(0, [Math]::Min(255, ($rgb -shr 8) -band 0xFF))) / 255.0) * $bright
+        $b = (([Math]::Max(0, [Math]::Min(255, $rgb -band 0xFF))) / 255.0) * $bright
+        $cm = New-Object System.Drawing.Imaging.ColorMatrix
+        $cm.Matrix00 = $r; $cm.Matrix11 = $g; $cm.Matrix22 = $b; $cm.Matrix33 = 1.0; $cm.Matrix44 = 1.0
+        $ia = New-Object System.Drawing.Imaging.ImageAttributes
+        $ia.SetColorMatrix($cm)
+        return $ia
+    }
+    function Draw-CubeFace($g, $img, [double]$x1, [double]$y1, [double]$x2, [double]$y2, [double]$x3, [double]$y3, [int]$rgb, [double]$bright) {
+        if (-not $img) { return }
+        $pts = [System.Drawing.PointF[]]@(
+            [System.Drawing.PointF]::new([float]$x1, [float]$y1),
+            [System.Drawing.PointF]::new([float]$x2, [float]$y2),
+            [System.Drawing.PointF]::new([float]$x3, [float]$y3)
+        )
+        $src = [System.Drawing.Rectangle]::new(0, 0, $img.Width, $img.Height)
+        $attr = New-TintAttr $rgb $bright
+        $g.DrawImage($img, $pts, $src, [System.Drawing.GraphicsUnit]::Pixel, $attr)
+        $attr.Dispose()
+    }
+    function Get-CubeIcon([string]$name) {
+        $def = Get-ItemDef $name
+        if (-not $def) { return $null }
+        $m = $def['model']
+        if (-not $m -or [string]$m['type'] -ne 'minecraft:model') { return $null }
+        $model = [string]$m['model']
+        if (-not $model) { return $null }
+        $model = $model -replace '^minecraft:', ''
+        if (-not $model.StartsWith('block/')) { return $null }
+        if (-not (Test-FullCubeModel $model 0)) { return $null }
+        $texMap = Get-ModelTexMap $model
+        $topTex = $null; $sideTex = $null; $overlayTex = $null
+        foreach ($k in @('up','top','end','all','side','texture')) { if ($texMap.ContainsKey($k)) { $topTex = Resolve-TexRel $texMap[$k]; if ($topTex) { break } } }
+        foreach ($k in @('side','north','front','all','east','west','up','top')) { if ($texMap.ContainsKey($k)) { $sideTex = Resolve-TexRel $texMap[$k]; if ($sideTex) { break } } }
+        if ($texMap.ContainsKey('overlay')) { $overlayTex = Resolve-TexRel $texMap['overlay'] }
+        if (-not $topTex -and -not $sideTex) { return $null }
+        if (-not $topTex) { $topTex = $sideTex }
+        if (-not $sideTex) { $sideTex = $topTex }
+        $topTint = 0xFFFFFF; $sideTint = 0xFFFFFF; $overlayTint = 0xFFFFFF
+        if ($m['tints']) {
+            $t0 = @($m['tints'])[0]
+            if ($t0) {
+                $tt = [string]$t0['type']
+                if ($tt -eq 'minecraft:grass') {
+                    $topTint = 0x91BD59; $overlayTint = 0x91BD59
+                } elseif ($tt -eq 'minecraft:foliage') {
+                    $topTint = 0x71C55A; $sideTint = 0x71C55A
+                } elseif ($tt -eq 'minecraft:constant') {
+                    $rgb = [int](([int64]$t0['value']) -band 0xFFFFFF)
+                    $topTint = $rgb; $sideTint = $rgb; $overlayTint = $rgb
+                }
+            }
+        }
+        $topImg = Get-TexImg $topTex
+        $sideImg = Get-TexImg $sideTex
+        $overlayImg = Get-TexImg $overlayTex
+        if (-not $topImg -and -not $sideImg) { return $null }
+        $bmp = New-Object System.Drawing.Bitmap 32, 32, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.Clear([System.Drawing.Color]::Transparent)
+        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::NearestNeighbor
+        $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::Half
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::None
+        # Face dessus (losange), face gauche (ombragée), face droite (plus sombre).
+        Draw-CubeFace $g $topImg 16 1 30 10 2 10 $topTint 1.0
+        Draw-CubeFace $g $sideImg 2 10 16 19 2 22 $sideTint 0.80
+        if ($overlayImg) { Draw-CubeFace $g $overlayImg 2 10 16 19 2 22 $overlayTint 0.80 }
+        Draw-CubeFace $g $sideImg 16 19 30 10 16 31 $sideTint 0.62
+        if ($overlayImg) { Draw-CubeFace $g $overlayImg 16 19 30 10 16 31 $overlayTint 0.62 }
+        $g.Dispose()
+        $rel = "cube/$name.png"
+        Save-Icon $bmp $rel
+        return $rel
+    }
+
     $dyeHex = @{
         white='F9FFFE'; orange='F9801D'; magenta='C74EBD'; light_blue='3AB3DA'; yellow='FED83D';
         lime='80C71F'; pink='F38BAA'; gray='474F52'; light_gray='9D9D97'; cyan='169C9C';
@@ -284,17 +408,25 @@ try {
     $unresolved = @()
     foreach ($name in $itemNames) {
         $rel = $null
-        if ($name -eq 'shield') {
+        if ($name -notmatch '^(shield|air|decorated_pot|.*_banner|.*_bed|.*chest|.*_skull|.*_head)$') {
+            $cubeRel = Get-CubeIcon $name
+            if ($cubeRel) { $rel = $cubeRel }
+        }
+        if ($rel) {
+            # icône de cube 3D déjà générée
+        } elseif ($name -eq 'shield') {
             $rel = 'special/shield.png'
-            if (-not (Test-Path (Join-Path $assetDir $rel))) {
-                $bmp = New-Icon
-                $rows = @(
-                    '................','....BBBBBBBB....','...BSSSSSSSSB...','...BSLLSSSSDB...',
-                    '...BSLSSSSSDB...','...BSSSSSSSDB...','...BSSSSSSSDB...','...BSSSSSSSDB...',
-                    '....BSSSSSDB....','....BSSSSSDB....','.....BSSSDB.....','......BSDB......',
-                    '.......BB.......','......WWWW......','.....WWWW.......','....WWWW........')
-                $pal = @{ B=(Shade (Col '2E2E2E') 1.0); S=(Col 'D8D8D8'); L=(Col 'F2F2F2'); D=(Col 'A4A4A4'); W=(Col '6B4E2E') }
-                for ($yy = 0; $yy -lt 16; $yy++) { for ($xx = 0; $xx -lt 16; $xx++) { $ch = [string]$rows[$yy][$xx]; if ($pal.ContainsKey($ch)) { Px $bmp $xx $yy $pal[$ch] } } }
+            $shieldSrc = Join-Path $assetDir 'entity/shield/shield_base_nopattern.png'
+            if (-not (Test-Path $shieldSrc)) { $shieldSrc = Join-Path $assetDir 'entity/shield/shield_base.png' }
+            if (Test-Path $shieldSrc) {
+                $src = [System.Drawing.Bitmap]::FromFile($shieldSrc)
+                $bmp = New-Object System.Drawing.Bitmap 16, 16, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+                $g = [System.Drawing.Graphics]::FromImage($bmp)
+                $g.Clear([System.Drawing.Color]::Transparent)
+                $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::NearestNeighbor
+                $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::Half
+                $g.DrawImage($src, [System.Drawing.RectangleF]::new(3.5, 0, 9, 16), [System.Drawing.RectangleF]::new(0, 0, 13, 23), [System.Drawing.GraphicsUnit]::Pixel)
+                $g.Dispose(); $src.Dispose()
                 Save-Icon $bmp $rel
             }
         } elseif ($name -match '^(white|orange|magenta|light_blue|yellow|lime|pink|gray|light_gray|cyan|purple|blue|brown|green|red|black)_banner$') {
@@ -398,6 +530,7 @@ try {
     $unresolved = $stillUnresolved
     $iconsJson = $iconMap | ConvertTo-Json -Depth 3
     [System.IO.File]::WriteAllText((Join-Path $OutDir 'icons.json'), $iconsJson, [System.Text.UTF8Encoding]::new($false))
+    foreach ($b in $imgCache.Values) { try { $b.Dispose() } catch { } }
     Write-Host "Icônes résolues : $($iconMap.Count) / $($itemNames.Count) ; non résolues : $($unresolved.Count)"
     if ($unresolved.Count -gt 0) { Write-Host ("Non résolues : " + ($unresolved -join ', ')) }
 } finally {

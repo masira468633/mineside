@@ -29,6 +29,7 @@ object Protocol {
     const val CHUNK_UNLOAD = 0x15
     const val GAME_EVENT = 0x16
     const val ENTITIES = 0x17
+    const val AUTO_MARKS = 0x18
 
     // Commandes téléphone -> PC
     const val SET_SUBSCRIPTIONS = 0x20
@@ -54,6 +55,8 @@ object Protocol {
     const val CAP_CHAT = 8
     const val CAP_MAP_CAVE = 16
     const val CAP_ENTITIES = 32
+    const val CAP_CAVE_LAYERS = 64
+    const val CAP_AUTO_MARKS = 128
 
     // Masques REQUEST_SYNC
     const val SYNC_WORLD = 1
@@ -86,6 +89,18 @@ object Protocol {
     // Carte
     const val MAP_KIND_SURFACE = 0
     const val MAP_KIND_CAVE = 1
+    /** Mode demandé : bascule automatique surface/grotte (ciel visible ou non). */
+    const val MAP_KIND_AUTO = 2
+    /** Valeur de mapY : tranche automatique (section du joueur). */
+    const val MAP_Y_AUTO = Int.MIN_VALUE
+    /** Pas vertical des tranches de la carte des profondeurs. */
+    const val MAP_SLICE = 16
+    /** Types de points automatiques (AUTO_MARKS), alignés sur Waypoint.kind. */
+    const val MARK_DEATH = 1
+    const val MARK_RESPAWN = 2
+    const val MARK_PORTAL = 3
+    const val MARK_BANNER = 4
+    const val MARK_LODESTONE = 5
     const val MAP_COL_EMPTY = 1
     const val MAP_COL_UNDERWATER = 1 shl 1
     const val MAP_COL_CAVE = 1 shl 2

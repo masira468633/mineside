@@ -189,6 +189,7 @@ object Messages {
         val palette: List<PaletteEntry>,
         val biomes: List<BiomeEntry>,
         val columns: ByteArray,
+        val y: Int = 0,
     ) {
         val key: Long get() = chunkKey(chunkX, chunkZ)
 
@@ -219,13 +220,15 @@ object Messages {
             w.writeVarInt(biomes.size)
             for (b in biomes) b.encode(w)
             w.writeRaw(columns)
+            w.writeI32(y) // champ ajouté en fin de payload (v1) : tranche Y (grottes)
         }
 
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is MapChunk) return false
             return dimension == other.dimension && chunkX == other.chunkX && chunkZ == other.chunkZ &&
-                kind == other.kind && palette == other.palette && biomes == other.biomes && columns.contentEquals(other.columns)
+                kind == other.kind && y == other.y && palette == other.palette && biomes == other.biomes &&
+                columns.contentEquals(other.columns)
         }
 
         override fun hashCode(): Int {
@@ -233,6 +236,7 @@ object Messages {
             result = 31 * result + chunkX
             result = 31 * result + chunkZ
             result = 31 * result + kind
+            result = 31 * result + y
             result = 31 * result + palette.hashCode()
             result = 31 * result + biomes.hashCode()
             result = 31 * result + columns.contentHashCode()
@@ -256,14 +260,22 @@ object Messages {
                 val biomes = ArrayList<BiomeEntry>(biomeLen)
                 for (i in 0 until biomeLen) biomes.add(BiomeEntry.decode(r))
                 val columns = r.readRaw(Protocol.MAP_COLUMNS * Protocol.MAP_COLUMN_BYTES)
-                return MapChunk(dimension, chunkX, chunkZ, kind, palette, biomes, columns)
+                val y = if (r.remaining() >= 4) r.readI32() else 0
+                return MapChunk(dimension, chunkX, chunkZ, kind, palette, biomes, columns, y)
             }
         }
     }
 
-    data class ChunkUnload(val dimension: String, val chunkX: Int, val chunkZ: Int, val kind: Int = Protocol.MAP_KIND_SURFACE) {
+    data class ChunkUnload(
+        val dimension: String,
+        val chunkX: Int,
+        val chunkZ: Int,
+        val kind: Int = Protocol.MAP_KIND_SURFACE,
+        val y: Int = 0,
+    ) {
         fun encode(w: PayloadWriter) {
             w.writeString(dimension).writeI32(chunkX).writeI32(chunkZ).writeU8(kind)
+            w.writeI32(y)
         }
 
         companion object {
@@ -272,7 +284,8 @@ object Messages {
                 val chunkX = r.readI32()
                 val chunkZ = r.readI32()
                 val kind = if (r.remaining() >= 1) r.readU8() else Protocol.MAP_KIND_SURFACE
-                return ChunkUnload(dimension, chunkX, chunkZ, kind)
+                val y = if (r.remaining() >= 4) r.readI32() else 0
+                return ChunkUnload(dimension, chunkX, chunkZ, kind, y)
             }
         }
     }
@@ -297,11 +310,28 @@ object Messages {
         }
     }
 
+    /** Métadonnées ajoutées en fin de ENTITIES : couleur d'équipe (RGB 0xFFFFFF = aucune) et détail (id d'objet pour un item). */
+    data class EntityExtra(val teamColor: Int = 0xFFFFFF, val detail: String = "") {
+        fun encode(w: PayloadWriter) {
+            w.writeI32(teamColor).writeString(detail)
+        }
+
+        companion object {
+            fun decode(r: PayloadReader) = EntityExtra(r.readI32(), r.readString())
+        }
+    }
+
     /** Instantané périodique des entités autour du joueur (message ENTITIES). */
-    data class Entities(val dimension: String, val entities: List<EntityEntry>) {
+    data class Entities(
+        val dimension: String,
+        val entities: List<EntityEntry>,
+        val extras: List<EntityExtra> = emptyList(),
+    ) {
         fun encode(w: PayloadWriter) {
             w.writeString(dimension).writeVarInt(entities.size)
             for (e in entities) e.encode(w)
+            w.writeVarInt(extras.size)
+            for (e in extras) e.encode(w)
         }
 
         companion object {
@@ -313,7 +343,45 @@ object Messages {
                 if (n < 0 || n > MAX_ENTITIES) throw ProtocolException("Trop d'entités: $n")
                 val list = ArrayList<EntityEntry>(n)
                 for (i in 0 until n) list.add(EntityEntry.decode(r))
-                return Entities(dimension, list)
+                val extras = ArrayList<EntityExtra>()
+                if (r.remaining() >= 1) {
+                    val m = r.readVarInt()
+                    if (m < 0 || m > MAX_ENTITIES) throw ProtocolException("Trop d'extras d'entités: $m")
+                    for (i in 0 until m) extras.add(EntityExtra.decode(r))
+                }
+                return Entities(dimension, list, extras)
+            }
+        }
+    }
+
+    /** Point automatique découvert côté mod (mort, lit/ancre, portail, bannière, magnétite). */
+    data class MarkEntry(val kind: Int, val x: Double, val y: Double, val z: Double, val name: String) {
+        fun encode(w: PayloadWriter) {
+            w.writeU8(kind).writeF64(x).writeF64(y).writeF64(z).writeString(name)
+        }
+
+        companion object {
+            fun decode(r: PayloadReader) = MarkEntry(r.readU8(), r.readF64(), r.readF64(), r.readF64(), r.readString())
+        }
+    }
+
+    /** Liste de points automatiques d'une dimension (message AUTO_MARKS). */
+    data class AutoMarks(val dimension: String, val marks: List<MarkEntry>) {
+        fun encode(w: PayloadWriter) {
+            w.writeString(dimension).writeVarInt(marks.size)
+            for (m in marks) m.encode(w)
+        }
+
+        companion object {
+            const val MAX_MARKS = 256
+
+            fun decode(r: PayloadReader): AutoMarks {
+                val dimension = r.readString()
+                val n = r.readVarInt()
+                if (n < 0 || n > MAX_MARKS) throw ProtocolException("Trop de points automatiques: $n")
+                val list = ArrayList<MarkEntry>(n)
+                for (i in 0 until n) list.add(MarkEntry.decode(r))
+                return AutoMarks(dimension, list)
             }
         }
     }
@@ -345,6 +413,7 @@ object Messages {
         val xpProgress: Float,
         val air: Int,
         val effects: List<Effect>,
+        val skyAccess: Int = 0,
     ) {
         fun encode(w: PayloadWriter) {
             w.writeI32(flags).writeF64(x).writeF64(y).writeF64(z).writeF32(yaw).writeF32(pitch)
@@ -353,6 +422,7 @@ object Messages {
                 .writeVarInt(xpLevel).writeF32(xpProgress).writeU16(air)
             w.writeVarInt(effects.size)
             for (e in effects) e.encode(w)
+            w.writeU8(skyAccess) // champ ajouté en fin de payload (v1)
         }
 
         companion object {
@@ -376,7 +446,8 @@ object Messages {
                 if (n > MAX_EFFECTS) throw ProtocolException("Trop d'effets: $n")
                 val effects = ArrayList<Effect>(n)
                 for (i in 0 until n) effects.add(Effect.decode(r))
-                return PlayerState(flags, x, y, z, yaw, pitch, health, maxHealth, absorption, food, saturation, armor, xpLevel, xpProgress, air, effects)
+                val skyAccess = if (r.remaining() >= 1) r.readU8() else 0
+                return PlayerState(flags, x, y, z, yaw, pitch, health, maxHealth, absorption, food, saturation, armor, xpLevel, xpProgress, air, effects, skyAccess)
             }
         }
     }
@@ -449,10 +520,12 @@ object Messages {
         val inventoryEnabled: Boolean,
         val mapMode: Int = Protocol.MAP_KIND_SURFACE,
         val entitiesEnabled: Boolean = false,
+        val mapY: Int = Protocol.MAP_Y_AUTO,
     ) {
         fun encode(w: PayloadWriter) {
             w.writeBool(mapEnabled).writeU8(mapRadiusChunks).writeU16(stateRateHz).writeBool(eventsEnabled)
                 .writeBool(inventoryEnabled).writeU8(mapMode).writeBool(entitiesEnabled)
+            w.writeI32(mapY) // champ ajouté en fin de payload (v1) : tranche Y demandée (grottes)
         }
 
         companion object {
@@ -465,11 +538,15 @@ object Messages {
                 // Champs ajoutés en fin de payload (v1) : tolère les anciennes apps/mod.
                 val mapMode = if (r.remaining() >= 1) r.readU8() else Protocol.MAP_KIND_SURFACE
                 val entities = if (r.remaining() >= 1) r.readBool() else false
-                val s = Subscriptions(mapEnabled, radius, rate, events, inventory, mapMode, entities)
+                val mapY = if (r.remaining() >= 4) r.readI32() else Protocol.MAP_Y_AUTO
+                val s = Subscriptions(mapEnabled, radius, rate, events, inventory, mapMode, entities, mapY)
                 if (s.stateRateHz !in 1..10) throw ProtocolException("stateRateHz hors bornes: ${s.stateRateHz}")
                 if (s.mapRadiusChunks > 32) throw ProtocolException("mapRadiusChunks hors bornes: ${s.mapRadiusChunks}")
-                if (s.mapMode != Protocol.MAP_KIND_SURFACE && s.mapMode != Protocol.MAP_KIND_CAVE) {
+                if (s.mapMode != Protocol.MAP_KIND_SURFACE && s.mapMode != Protocol.MAP_KIND_CAVE && s.mapMode != Protocol.MAP_KIND_AUTO) {
                     throw ProtocolException("mapMode inconnu: ${s.mapMode}")
+                }
+                if (s.mapMode != Protocol.MAP_KIND_CAVE && s.mapY != Protocol.MAP_Y_AUTO && s.mapY != 0) {
+                    throw ProtocolException("mapY inattendu: ${s.mapY}")
                 }
                 return s
             }

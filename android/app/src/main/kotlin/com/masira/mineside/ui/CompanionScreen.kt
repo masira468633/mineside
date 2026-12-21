@@ -1,8 +1,11 @@
 package com.masira.mineside.ui
 
+import android.graphics.Paint as AndroidPaint
+import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,11 +20,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -32,6 +38,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -55,8 +63,10 @@ import com.masira.mineside.ui.mc.McSlot
 import com.masira.mineside.ui.mc.McText
 import java.util.Locale
 import java.util.WeakHashMap
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -103,7 +113,12 @@ fun CompanionScreen(
                 ArmorPanel(slots, player?.armor ?: 0)
                 OffhandPanel(slots)
             }
-            MinimapPanel(map, player, vm, onOpenMap, Modifier.fillMaxHeight().aspectRatio(1f))
+            MinimapPanel(
+                map, player, vm, onOpenMap,
+                Modifier
+                    .fillMaxHeight(map.appearance.minimapSize.coerceIn(0.7f, 1f))
+                    .aspectRatio(1f),
+            )
         }
     }
 }
@@ -397,27 +412,17 @@ private fun MinimapPanel(
     modifier: Modifier = Modifier,
 ) {
     val cave = map.mode == Protocol.MAP_KIND_CAVE
+    val app = map.appearance
+    val shape = if (app.round) CircleShape else RoundedCornerShape(4.dp)
     Box(
         modifier = modifier
-            .clipToBounds()
+            .clip(shape)
             .background(Color(0xFF07090C))
+            .border(2.dp, Color(app.frameColorArgb), shape)
             .clickable(onClick = onOpen),
     ) {
         Canvas(Modifier.fillMaxSize()) {
             drawRect(Color(0xFF07090C))
-            val b = 2.dp.toPx()
-            drawRect(
-                color = Color.Black,
-                topLeft = Offset(b / 2f, b / 2f),
-                size = Size(size.width - b, size.height - b),
-                style = Stroke(b),
-            )
-            val i = b
-            val sw = 1.dp.toPx()
-            drawLine(Color(0xFF5E5E5E), Offset(i, i), Offset(size.width - i, i), sw)
-            drawLine(Color(0xFF5E5E5E), Offset(i, i), Offset(i, size.height - i), sw)
-            drawLine(Color(0xFF0A0A0A), Offset(i, size.height - i), Offset(size.width - i, size.height - i), sw)
-            drawLine(Color(0xFF0A0A0A), Offset(size.width - i, i), Offset(size.width - i, size.height - i), sw)
         }
 
         MinimapCanvas(
@@ -429,23 +434,31 @@ private fun MinimapPanel(
                 .clipToBounds(),
         )
 
-        // Mode de carte : clic pour basculer surface <-> grotte.
+        // Mode de carte : clic pour basculer surface -> grotte -> auto.
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(start = 7.dp, top = 7.dp)
                 .background(Color(0xAA000000))
                 .clickable {
-                    vm.setMapMode(if (cave) Protocol.MAP_KIND_SURFACE else Protocol.MAP_KIND_CAVE)
+                    val next = when (map.requestedMode) {
+                        Protocol.MAP_KIND_SURFACE -> Protocol.MAP_KIND_CAVE
+                        Protocol.MAP_KIND_CAVE -> Protocol.MAP_KIND_AUTO
+                        else -> Protocol.MAP_KIND_SURFACE
+                    }
+                    vm.setMapMode(next)
                 }
                 .padding(horizontal = 4.dp, vertical = 2.dp),
         ) {
-            val label = if (cave) {
-                "GROTTE" + (player?.let { " Y${it.y.roundToInt()}" } ?: "")
-            } else {
-                "SURFACE"
+            val label = buildString {
+                if (map.requestedMode == Protocol.MAP_KIND_AUTO) append("AUTO ")
+                if (cave) {
+                    append("GROTTE Y${map.sliceY}")
+                } else {
+                    append("SURFACE")
+                }
             }
-            McText(label, px = 1.05f, color = if (cave) McColors.Yellow else McColors.Aqua)
+            McText(label, px = 1.0f, color = if (cave) McColors.Yellow else McColors.Aqua)
         }
 
         // Indicateur direct + nombre d'entités.
@@ -465,16 +478,6 @@ private fun MinimapPanel(
                 px = 1.0f,
                 color = if (map.live.isNotEmpty()) McColors.Green else McColors.TextDim,
             )
-        }
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 7.dp)
-                .background(Color(0x99000000))
-                .padding(horizontal = 4.dp, vertical = 1.dp),
-        ) {
-            McText("N", px = 1.15f, color = Color.White)
         }
 
         if (player == null) {
@@ -512,109 +515,188 @@ private fun MinimapPanel(
 @Composable
 private fun MinimapCanvas(map: MapUi, player: PlayerUi?, modifier: Modifier = Modifier) {
     val bitmapCache = remember { WeakHashMap<ChunkTile, ImageBitmap>() }
+    val iconCache = remember { HashMap<String, ImageBitmap?>() }
+    val styleFilter = remember(map.appearance.style) { mapStyleFilter(map.appearance.style) }
     Canvas(modifier) {
         val w = size.width
         val h = size.height
         if (w <= 0f || h <= 0f) return@Canvas
         val p = player ?: return@Canvas
+        val app = map.appearance
         val ppb = minOf(w, h) / 160f
         val cx = p.x
         val cz = p.z
-        val halfW = w / 2f / ppb
-        val halfH = h / 2f / ppb
-        val minCx = floor((cx - halfW) / 16.0).toInt() - 1
-        val maxCx = floor((cx + halfW) / 16.0).toInt() + 1
-        val minCz = floor((cz - halfH) / 16.0).toInt() - 1
-        val maxCz = floor((cz + halfH) / 16.0).toInt() + 1
+        // Rotation : direction du joueur vers le haut.
+        val rotDeg = 180f - p.yaw
+        val rotRad = Math.toRadians(rotDeg.toDouble())
+        val cosT = cos(rotRad).toFloat()
+        val sinT = sin(rotRad).toFloat()
+        fun screenPos(wx: Double, wz: Double): Offset {
+            val x = ((wx - cx) * ppb).toFloat()
+            val y = ((wz - cz) * ppb).toFloat()
+            return Offset(w / 2f + x * cosT - y * sinT, h / 2f + x * sinT + y * cosT)
+        }
+        fun cachedBitmap(key: String, loader: () -> android.graphics.Bitmap?): ImageBitmap? {
+            if (!iconCache.containsKey(key)) iconCache[key] = loader()?.asImageBitmap()
+            return iconCache[key]
+        }
+        val halfBlocks = (hypot(w.toDouble(), h.toDouble()) / 2.0) / ppb + 16.0
+        val minCx = floor((cx - halfBlocks) / 16.0).toInt() - 1
+        val maxCx = floor((cx + halfBlocks) / 16.0).toInt() + 1
+        val minCz = floor((cz - halfBlocks) / 16.0).toInt() - 1
+        val maxCz = floor((cz + halfBlocks) / 16.0).toInt() + 1
+        val fq = if (app.antialias) FilterQuality.Low else FilterQuality.None
 
-        for (ccx in minCx..maxCx) {
-            for (ccz in minCz..maxCz) {
-                val tile = map.chunks[ChunkTile.keyOf(ccx, ccz)] ?: continue
-                val image = bitmapCache.getOrPut(tile) { tile.toBitmap().asImageBitmap() }
-                val left = ((ccx * 16.0 - cx) * ppb + w / 2.0)
-                val top = ((ccz * 16.0 - cz) * ppb + h / 2.0)
-                val x0 = floor(left).toInt()
-                val y0 = floor(top).toInt()
-                val x1 = floor(left + 16.0 * ppb).toInt()
-                val y1 = floor(top + 16.0 * ppb).toInt()
+        rotate(degrees = rotDeg, pivot = Offset(w / 2f, h / 2f)) {
+            for (ccx in minCx..maxCx) {
+                for (ccz in minCz..maxCz) {
+                    val tile = map.chunks[ChunkTile.keyOf(ccx, ccz)] ?: continue
+                    val image = bitmapCache.getOrPut(tile) { tile.toBitmap().asImageBitmap() }
+                    val left = ((ccx * 16.0 - cx) * ppb + w / 2.0)
+                    val top = ((ccz * 16.0 - cz) * ppb + h / 2.0)
+                    val x0 = floor(left).toInt()
+                    val y0 = floor(top).toInt()
+                    val x1 = floor(left + 16.0 * ppb).toInt()
+                    val y1 = floor(top + 16.0 * ppb).toInt()
+                    drawImage(
+                        image = image,
+                        dstOffset = IntOffset(x0, y0),
+                        dstSize = IntSize((x1 - x0).coerceAtLeast(1), (y1 - y0).coerceAtLeast(1)),
+                        alpha = app.opacity,
+                        colorFilter = styleFilter,
+                        filterQuality = fq,
+                    )
+                }
+            }
+        }
+
+        // Entités proches : visages/icônes Minecraft, filtres radar, atténuation par hauteur.
+        if (map.entitiesEnabled) {
+            val radar = map.radar
+            val maxCount = radar.maxCount.coerceAtLeast(1)
+            val list = map.entities.asSequence().filter { e ->
+                val f = e.flags
+                when {
+                    f and Protocol.ENTITY_PLAYER != 0 -> radar.players
+                    f and Protocol.ENTITY_ITEM != 0 -> radar.items
+                    f and (Protocol.ENTITY_HOSTILE or Protocol.ENTITY_BOSS) != 0 -> radar.hostiles
+                    else -> radar.passives
+                }
+            }.sortedBy { e ->
+                val dx = e.x - p.x
+                val dz = e.z - p.z
+                dx * dx + dz * dz
+            }.take(maxCount).toList()
+            val iconPx = 10.dp.toPx()
+            for (e in list) {
+                val pos = screenPos(e.x, e.z)
+                if (pos.x < -16f || pos.y < -16f || pos.x > w + 16f || pos.y > h + 16f) continue
+                val fade = if (radar.heightFade) {
+                    (1.0 - abs(e.y - p.y) / 64.0 * 0.7).coerceIn(0.28, 1.0).toFloat()
+                } else 1f
+                val boss = e.flags and Protocol.ENTITY_BOSS != 0
+                val isPlayer = e.flags and Protocol.ENTITY_PLAYER != 0
+                val isItem = e.flags and Protocol.ENTITY_ITEM != 0
+                val icon = when {
+                    isItem && e.detail.isNotBlank() -> cachedBitmap("item:${e.detail}") { McAssets.itemIcon(e.detail) }
+                    isPlayer -> cachedBitmap("face:player") { McAssets.entityFace("player") }
+                    else -> cachedBitmap("face:${e.typeId}") { McAssets.entityFace(e.typeId) }
+                }
+                val half = iconPx * (if (boss) 0.9f else 0.75f) * fade
+                if (icon != null) {
+                    drawCircle(Color.Black.copy(alpha = 0.55f), radius = half + 1.5.dp.toPx(), center = pos)
+                    if (isPlayer) {
+                        drawCircle(
+                            Color(0xFF000000.toInt() or e.teamColor),
+                            radius = half + 1.0.dp.toPx(), center = pos,
+                            style = Stroke(1.6.dp.toPx()),
+                        )
+                    }
+                    val sz = (half * 2f).roundToInt().coerceAtLeast(2)
+                    drawImage(
+                        image = icon,
+                        dstOffset = IntOffset((pos.x - half).roundToInt(), (pos.y - half).roundToInt()),
+                        dstSize = IntSize(sz, sz),
+                        alpha = fade,
+                        filterQuality = FilterQuality.None,
+                    )
+                } else {
+                    val baseR = 1.9.dp.toPx()
+                    val r = (if (boss) baseR * 1.5f else baseR) * fade
+                    drawCircle(Color.Black.copy(alpha = 0.65f), radius = r + 1.2.dp.toPx(), center = pos)
+                    drawCircle(Color(entityColor(e.flags)).copy(alpha = fade), radius = r, center = pos)
+                    if (boss) drawCircle(Color.White, radius = r, center = pos, style = Stroke(1.dp.toPx()))
+                }
+            }
+        }
+
+        // Waypoints (manuels + points automatiques) avec icône ou pastille colorée.
+        val disabledSets = map.waypointSets.filterNot { it.enabled }.map { it.name }.toSet()
+        val waypoints = map.waypoints.filter { it.dimension == map.dimension && it.setName !in disabledSets } +
+            map.autoMarks.filter { it.dimension == map.dimension }
+        val dotR = 3.2.dp.toPx()
+        for (wp in waypoints) {
+            val pos = screenPos(wp.x, wp.z)
+            if (pos.x < -12f || pos.y < -12f || pos.x > w + 12f || pos.y > h + 12f) continue
+            val icon = if (wp.icon.isNotBlank()) {
+                cachedBitmap("wp:${wp.icon}") { McAssets.waypointIcon(wp.icon) }
+            } else null
+            if (icon != null) {
+                val half = 6.dp.toPx()
+                drawCircle(Color(0xAA000000), radius = half + 1.5.dp.toPx(), center = pos)
+                drawCircle(Color(wp.colorArgb), radius = half + 1.5.dp.toPx(), center = pos, style = Stroke(1.4.dp.toPx()))
                 drawImage(
-                    image = image,
-                    dstOffset = IntOffset(x0, y0),
-                    dstSize = IntSize((x1 - x0).coerceAtLeast(1), (y1 - y0).coerceAtLeast(1)),
+                    image = icon,
+                    dstOffset = IntOffset((pos.x - half).roundToInt(), (pos.y - half).roundToInt()),
+                    dstSize = IntSize((half * 2).roundToInt().coerceAtLeast(2), (half * 2).roundToInt().coerceAtLeast(2)),
                     filterQuality = FilterQuality.None,
                 )
+            } else {
+                drawCircle(Color.Black.copy(alpha = 0.5f), radius = dotR + 1.5.dp.toPx(), center = pos)
+                drawCircle(Color(wp.colorArgb), radius = dotR, center = pos)
+                drawCircle(Color.White, radius = dotR, center = pos, style = Stroke(1.dp.toPx()))
             }
         }
 
-        // Entités proches : points colorés par catégorie (boss plus gros et cerclé de blanc).
-        if (map.entitiesEnabled) {
-            val baseR = 1.9.dp.toPx()
-            val outline = 1.2.dp.toPx()
-            for (e in map.entities) {
-                val sx = ((e.x - cx) * ppb + w / 2.0).toFloat()
-                val sy = ((e.z - cz) * ppb + h / 2.0).toFloat()
-                if (sx < -8f || sy < -8f || sx > w + 8f || sy > h + 8f) continue
-                val c = Offset(sx, sy)
-                val boss = e.flags and Protocol.ENTITY_BOSS != 0
-                val r = if (boss) baseR * 1.5f else baseR
-                drawCircle(Color.Black.copy(alpha = 0.65f), radius = r + outline, center = c)
-                drawCircle(Color(entityColor(e.flags)), radius = r, center = c)
-                if (boss) drawCircle(Color.White, radius = r, center = c, style = Stroke(1.dp.toPx()))
-            }
-        }
-
-        val dotR = 3.2.dp.toPx()
-        for (wp in map.waypoints) {
-            if (wp.dimension != map.dimension) continue
-            val sx = ((wp.x - cx) * ppb + w / 2.0).toFloat()
-            val sy = ((wp.z - cz) * ppb + h / 2.0).toFloat()
-            if (sx < -10f || sy < -10f || sx > w + 10f || sy > h + 10f) continue
-            val c = Offset(sx, sy)
-            drawCircle(Color.Black.copy(alpha = 0.5f), radius = dotR + 1.5.dp.toPx(), center = c)
-            drawCircle(Color(wp.colorArgb), radius = dotR, center = c)
-            drawCircle(Color.White, radius = dotR, center = c, style = Stroke(1.dp.toPx()))
-        }
-
-        // Cône de vision (direction du regard).
-        val yawRad = Math.toRadians(p.yaw.toDouble())
-        val dx = -sin(yawRad)
-        val dz = cos(yawRad)
-        val px = -dz
-        val pz = dx
+        // Cône de vision + marqueur joueur (toujours vers le haut grâce à la rotation).
         val sx = w / 2f
         val sy = h / 2f
         val coneLen = 26.dp.toPx()
-        val spread = 0.55
-        val a1 = yawRad + spread
-        val a2 = yawRad - spread
         val cone = Path().apply {
             moveTo(sx, sy)
-            lineTo((sx + (-sin(a1) * coneLen)).toFloat(), (sy + (cos(a1) * coneLen)).toFloat())
-            lineTo((sx + (-sin(a2) * coneLen)).toFloat(), (sy + (cos(a2) * coneLen)).toFloat())
+            lineTo(sx - coneLen * 0.45f, sy - coneLen)
+            lineTo(sx + coneLen * 0.45f, sy - coneLen)
             close()
         }
         drawPath(cone, Color(0x2255CCFF))
-
-        // Marqueur joueur orienté (lacet MC : 0 = sud +Z, 90 = ouest -X).
         val s = 5.5.dp.toPx()
-        val tip = Offset(sx + (dx * s).toFloat(), sy + (dz * s).toFloat())
-        val bl = Offset(
-            sx + (-dx * s * 0.6 - px * s * 0.55).toFloat(),
-            sy + (-dz * s * 0.6 - pz * s * 0.55).toFloat(),
-        )
-        val br = Offset(
-            sx + (-dx * s * 0.6 + px * s * 0.55).toFloat(),
-            sy + (-dz * s * 0.6 + pz * s * 0.55).toFloat(),
-        )
         drawCircle(Color(0x442F9BFF), radius = s * 1.9f, center = Offset(sx, sy))
         val arrow = Path().apply {
-            moveTo(tip.x, tip.y)
-            lineTo(bl.x, bl.y)
-            lineTo(br.x, br.y)
+            moveTo(sx, sy - s * 1.7f)
+            lineTo(sx - s * 0.9f, sy + s * 0.9f)
+            lineTo(sx + s * 0.9f, sy + s * 0.9f)
             close()
         }
         drawPath(arrow, Color(0xFF2F9BFF))
         drawPath(arrow, Color.White, style = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round))
         drawCircle(Color.White, radius = 1.8.dp.toPx(), center = Offset(sx, sy))
+
+        // Points cardinaux sur le bord (N en rouge), tournant avec la carte.
+        val paint = AndroidPaint().apply {
+            isAntiAlias = app.antialias
+            typeface = Typeface.DEFAULT_BOLD
+            textAlign = AndroidPaint.Align.CENTER
+            textSize = 10.dp.toPx() * app.textScale
+        }
+        val radius = minOf(w, h) / 2f - 9.dp.toPx() * app.textScale
+        val dirs = listOf("N" to Pair(0.0, -1.0), "E" to Pair(1.0, 0.0), "S" to Pair(0.0, 1.0), "O" to Pair(-1.0, 0.0))
+        for ((label, d) in dirs) {
+            val dx = (d.first * radius).toFloat()
+            val dz = (d.second * radius).toFloat()
+            val x = w / 2f + dx * cosT - dz * sinT
+            val y = h / 2f + dx * sinT + dz * cosT
+            paint.color = if (label == "N") 0xFFFF5555.toInt() else 0xFFFFFFFF.toInt()
+            drawContext.canvas.nativeCanvas.drawText(label, x, y + paint.textSize * 0.35f, paint)
+        }
     }
 }

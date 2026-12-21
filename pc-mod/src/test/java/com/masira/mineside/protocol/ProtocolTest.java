@@ -20,10 +20,14 @@ import com.masira.mineside.protocol.Messages.AuthOk;
 import com.masira.mineside.protocol.Messages.BiomeEntry;
 import com.masira.mineside.protocol.Messages.Bye;
 import com.masira.mineside.protocol.Messages.ChunkUnload;
+import com.masira.mineside.protocol.Messages.AutoMarks;
 import com.masira.mineside.protocol.Messages.Entities;
 import com.masira.mineside.protocol.Messages.EntityEntry;
+import com.masira.mineside.protocol.Messages.EntityExtra;
+import com.masira.mineside.protocol.Messages.MarkEntry;
 import com.masira.mineside.protocol.Messages.MapChunk;
 import com.masira.mineside.protocol.Messages.PaletteEntry;
+import com.masira.mineside.protocol.Messages.SendChat;
 import com.masira.mineside.protocol.Messages.Effect;
 import com.masira.mineside.protocol.Messages.Error;
 import com.masira.mineside.protocol.Messages.Hello;
@@ -176,22 +180,23 @@ public class ProtocolTest {
 		for (int i = 0; i < columns.length; i++) {
 			columns[i] = (byte) (i * 7);
 		}
-		MapChunk mapChunk = new MapChunk("minecraft:overworld", -12, 34, Protocol.MAP_KIND_SURFACE,
+		MapChunk mapChunk = new MapChunk("minecraft:overworld", -12, 34, Protocol.MAP_KIND_CAVE,
 				List.of(new PaletteEntry("minecraft:grass_block", 100, 160, 80, Protocol.MAP_BLOCK_VEGETATION),
 						new PaletteEntry("minecraft:stone", 125, 125, 125, 0)),
-				List.of(new BiomeEntry("minecraft:plains", 143, 191, 106)), columns);
+				List.of(new BiomeEntry("minecraft:plains", 143, 191, 106)), columns, -32);
 		w = new PayloadWriter();
 		mapChunk.encode(w);
 		MapChunk decodedChunk = roundTrip(Protocol.MAP_CHUNK, w.toByteArray(), MapChunk::decode);
 		assertEquals("minecraft:overworld", decodedChunk.dimension());
 		assertEquals(-12, decodedChunk.chunkX());
 		assertEquals(34, decodedChunk.chunkZ());
-		assertEquals(Protocol.MAP_KIND_SURFACE, decodedChunk.kind());
+		assertEquals(Protocol.MAP_KIND_CAVE, decodedChunk.kind());
+		assertEquals(-32, decodedChunk.y());
 		assertEquals(mapChunk.palette(), decodedChunk.palette());
 		assertEquals(mapChunk.biomes(), decodedChunk.biomes());
 		assertArrayEquals(columns, decodedChunk.columns());
 
-		ChunkUnload unload = new ChunkUnload("minecraft:the_nether", 5, -6, Protocol.MAP_KIND_CAVE);
+		ChunkUnload unload = new ChunkUnload("minecraft:the_nether", 5, -6, Protocol.MAP_KIND_CAVE, -32);
 		w = new PayloadWriter();
 		unload.encode(w);
 		assertEquals(unload, roundTrip(Protocol.CHUNK_UNLOAD, w.toByteArray(), ChunkUnload::decode));
@@ -200,7 +205,7 @@ public class ProtocolTest {
 				new Effect("minecraft:night_vision", 0, 6000));
 		PlayerState player = new PlayerState(
 				Protocol.PLAYER_SPRINTING | Protocol.PLAYER_ON_GROUND,
-				1.5, 64.0, -3.25, 90.0f, -12.5f, 18.5f, 20.0f, 4.0f, 17, 3.5f, 12, 30, 0.45f, 300, effects);
+				1.5, 64.0, -3.25, 90.0f, -12.5f, 18.5f, 20.0f, 4.0f, 17, 3.5f, 12, 30, 0.45f, 300, effects, 1);
 		w = new PayloadWriter();
 		player.encode(w);
 		assertEquals(player, roundTrip(Protocol.PLAYER_STATE, w.toByteArray(), PlayerState::decode));
@@ -236,17 +241,30 @@ public class ProtocolTest {
 		delta.encode(w);
 		assertEquals(delta, roundTrip(Protocol.INVENTORY_SLOT, w.toByteArray(), InventorySlot::decode));
 
-		Subscriptions sub = new Subscriptions(true, 8, 10, false, true, Protocol.MAP_KIND_CAVE, true);
+		Subscriptions sub = new Subscriptions(true, 8, 10, false, true, Protocol.MAP_KIND_CAVE, true, -32);
 		w = new PayloadWriter();
 		sub.encode(w);
 		assertEquals(sub, roundTrip(Protocol.SET_SUBSCRIPTIONS, w.toByteArray(), Subscriptions::decode));
 
 		Entities entities = new Entities("minecraft:overworld", List.of(
 				new EntityEntry(42, 12.5, 64.0, -3.25, "minecraft:zombie", Protocol.ENTITY_HOSTILE, ""),
-				new EntityEntry(7, 1.0, 70.0, 2.0, "minecraft:player", Protocol.ENTITY_PLAYER, "Alex")));
+				new EntityEntry(7, 1.0, 70.0, 2.0, "minecraft:player", Protocol.ENTITY_PLAYER, "Alex")),
+				List.of(new EntityExtra(0xFFFFFF, ""), new EntityExtra(0x00FF00, "")));
 		w = new PayloadWriter();
 		entities.encode(w);
 		assertEquals(entities, roundTrip(Protocol.ENTITIES, w.toByteArray(), Entities::decode));
+
+		AutoMarks marks = new AutoMarks("minecraft:overworld", List.of(
+				new MarkEntry(Protocol.MARK_DEATH, 1.5, 64.0, -2.5, "Mort 1"),
+				new MarkEntry(Protocol.MARK_PORTAL, 10.5, 40.0, 20.5, "Portail du Nether")));
+		w = new PayloadWriter();
+		marks.encode(w);
+		assertEquals(marks, roundTrip(Protocol.AUTO_MARKS, w.toByteArray(), AutoMarks::decode));
+
+		SendChat chat = new SendChat("waypoint maison");
+		w = new PayloadWriter();
+		chat.encode(w);
+		assertEquals(chat, roundTrip(Protocol.SEND_CHAT, w.toByteArray(), SendChat::decode));
 
 		RequestSync req = new RequestSync(Protocol.SYNC_WORLD | Protocol.SYNC_INVENTORY);
 		w = new PayloadWriter();
@@ -291,6 +309,6 @@ public class ProtocolTest {
 		ChunkUnload unload = new ChunkUnload("minecraft:overworld", 1, -2);
 		w = new PayloadWriter();
 		unload.encode(w);
-		assertEquals("00136d696e6563726166743a6f766572776f726c6400000001fffffffe00", FrameCodec.hex(w.toByteArray()));
+		assertEquals("00136d696e6563726166743a6f766572776f726c6400000001fffffffe0000000000", FrameCodec.hex(w.toByteArray()));
 	}
 }
