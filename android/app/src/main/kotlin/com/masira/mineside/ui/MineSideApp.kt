@@ -1,104 +1,113 @@
 package com.masira.mineside.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.masira.mineside.MineSideViewModel
 import com.masira.mineside.UiState
+import com.masira.mineside.ui.mc.McAssets
+import com.masira.mineside.ui.mc.McButton
+import com.masira.mineside.ui.mc.McColors
+import com.masira.mineside.ui.mc.McPanel
+import com.masira.mineside.ui.mc.McText
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConnectedApp(state: UiState, vm: MineSideViewModel) {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("MineSide", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(
-                            state.world?.worldName?.takeIf { it.isNotBlank() } ?: state.deviceName,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                actions = {
-                    TextButton(onClick = vm::requestSync) { Text("Sync") }
-                    TextButton(onClick = vm::disconnect) { Text("Quitter", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                },
+    // 0 = compagnon paysage, 1 = carte complète, 2 = inventaire
+    var screen by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { McAssets.warmup() }
+        vm.setMapActive(true)
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(McColors.Background)
+            .windowInsetsPadding(WindowInsets.safeDrawing),
+    ) {
+        when (screen) {
+            0 -> CompanionScreen(
+                state = state,
+                vm = vm,
+                onOpenMap = { screen = 1 },
+                onOpenInventory = { screen = 2 },
             )
-        },
-        bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-                NavigationBarItem(
-                    selected = tab == 0,
-                    onClick = { tab = 0 },
-                    icon = { Text("⌂", style = MaterialTheme.typography.titleMedium) },
-                    label = { Text("Tableau de bord") },
-                )
-                NavigationBarItem(
-                    selected = tab == 1,
-                    onClick = { tab = 1 },
-                    icon = { Text("▤", style = MaterialTheme.typography.titleMedium) },
-                    label = { Text("Inventaire") },
-                )
-                NavigationBarItem(
-                    selected = tab == 2,
-                    onClick = { tab = 2 },
-                    icon = { Text("🗺", style = MaterialTheme.typography.titleMedium) },
-                    label = { Text("Carte") },
-                )
+            1 -> Column(Modifier.fillMaxSize()) {
+                SubHeader("CARTE", onBack = { screen = 0 })
+                Box(Modifier.fillMaxWidth().weight(1f)) {
+                    MapScreen(state, vm)
+                }
             }
-        },
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .padding(padding)
-                .fillMaxSize(),
-        ) {
-            state.error?.let { msg ->
-                Banner(
-                    text = msg,
-                    error = true,
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                        .fillMaxWidth(),
-                    onDismiss = vm::clearError,
-                )
-            }
-            if (tab == 0) {
-                DashboardScreen(state, vm)
-            } else if (tab == 1) {
-                InventoryScreen(state, vm)
-            } else {
-                MapScreen(state, vm)
+            else -> Column(Modifier.fillMaxSize()) {
+                SubHeader("INVENTAIRE", onBack = { screen = 0 })
+                Box(Modifier.fillMaxWidth().weight(1f)) {
+                    InventoryScreen(state, vm)
+                }
             }
         }
+        state.error?.let { msg ->
+            McErrorBanner(
+                text = msg,
+                onDismiss = vm::clearError,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 34.dp),
+            )
+        }
     }
-    LaunchedEffect(tab) {
-        vm.setMapActive(tab == 2)
+}
+
+@Composable
+private fun SubHeader(title: String, onBack: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        McButton("RETOUR", onBack, height = 22.dp)
+        Spacer(Modifier.width(8.dp))
+        McText(title, px = 1.6f, color = McColors.Gold)
+    }
+}
+
+@Composable
+private fun McErrorBanner(text: String, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    McPanel(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        padding = 6.dp,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            McText(
+                text = text,
+                px = 1.35f,
+                color = McColors.Red,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            McButton("OK", onDismiss, height = 22.dp)
+        }
     }
 }

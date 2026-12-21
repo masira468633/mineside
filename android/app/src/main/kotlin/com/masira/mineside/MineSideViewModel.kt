@@ -18,6 +18,7 @@ import com.masira.mineside.protocol.PayloadReader
 import com.masira.mineside.protocol.PayloadWriter
 import com.masira.mineside.protocol.Protocol
 import com.masira.mineside.protocol.ProtocolException
+import com.masira.mineside.ui.mc.McAssets
 import java.io.EOFException
 import java.io.IOException
 import java.net.ConnectException
@@ -136,6 +137,11 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
     private var mapLoadJob: Job? = null
     private var mapActive = false
     private var loadedMapKey: Pair<String, String>? = null
+
+    init {
+        // Précharge la police, les icônes et les noms français Minecraft hors thread principal.
+        viewModelScope.launch(Dispatchers.IO) { McAssets.warmup() }
+    }
 
     private fun initialState(): UiState {
         val transport = if (prefs.lastTransport == Transport.WIFI.storageKey) Transport.WIFI else Transport.USB

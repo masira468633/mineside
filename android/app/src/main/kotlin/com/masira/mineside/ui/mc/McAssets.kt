@@ -1,0 +1,169 @@
+package com.masira.mineside.ui.mc
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import org.json.JSONObject
+import java.text.Normalizer
+import java.util.Locale
+
+/**
+ * Ressources Minecraft embarquées (extraites du jar 26.4.1 par tools/extract-mc-assets.ps1) :
+ * icônes d'objets/blocs, sprites GUI, police pixélisée et noms français des objets.
+ */
+object McAssets {
+    @Volatile
+    private var appContext: Context? = null
+    private val cache = HashMap<String, Bitmap?>()
+    private val lock = Any()
+
+    @Volatile
+    private var lang: Map<String, String>? = null
+
+    private val DIACRITICS = Regex("\\p{M}+")
+
+    fun init(context: Context) {
+        if (appContext == null) appContext = context.applicationContext
+    }
+
+    /** Précharge police, sprites et langue (à appeler sur un thread IO). */
+    fun warmup() {
+        fontBitmap()
+        ensureLang()
+        listOf(
+            "slot", "slot_frame", "button", "button_highlighted", "button_disabled",
+            "heart_full", "heart_half", "heart_empty",
+            "armor_full", "armor_half", "armor_empty",
+            "food_full", "food_half", "food_empty",
+        ).forEach { gui(it) }
+    }
+
+    private fun open(name: String): Bitmap? {
+        val ctx = appContext ?: return null
+        return try {
+            ctx.assets.open("mc/$name").use { BitmapFactory.decodeStream(it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun asset(name: String): Bitmap? = synchronized(cache) {
+        if (cache.containsKey(name)) return cache[name]
+        val bmp = open(name)
+        cache[name] = bmp
+        bmp
+    }
+
+    fun gui(name: String): Bitmap? = asset("gui/$name.png")
+
+    fun fontBitmap(): Bitmap? = asset("font/ascii.png")
+
+    /** Icône 16x16/16x16 d'un objet ou d'un bloc Minecraft (null si introuvable). */
+    fun itemIcon(itemId: String): Bitmap? {
+        val trimmed = itemId.trim()
+        if (trimmed.isEmpty()) return null
+        val namespace = trimmed.substringBefore(':', "minecraft")
+        if (namespace != "minecraft") return null
+        val path = trimmed.substringAfter(':', trimmed)
+        val key = "icon:$path"
+        synchronized(cache) {
+            if (cache.containsKey(key)) return cache[key]
+            var found: Bitmap? = null
+            for (cand in iconCandidates(path)) {
+                found = open(cand)
+                if (found != null) break
+            }
+            cache[key] = found
+            return found
+        }
+    }
+
+    private fun iconCandidates(path: String): List<String> {
+        val bases = LinkedHashSet<String>()
+        bases += path
+        val suffixes = listOf(
+            "_slab", "_stairs", "_wall", "_fence_gate", "_fence", "_trapdoor", "_door",
+            "_button", "_pressure_plate", "_sign", "_hanging_sign",
+        )
+        for (s in suffixes) if (path.endsWith(s)) bases += path.removeSuffix(s)
+        val out = ArrayList<String>()
+        out += "item/$path.png"
+        for (b in bases) {
+            out += "block/$b.png"
+            out += "block/${b}_side.png"
+            out += "block/${b}_top.png"
+            out += "block/${b}_front.png"
+            out += "block/${b}_planks.png"
+        }
+        return out.distinct()
+    }
+
+    /** Nom français officiel d'un objet/bloc (repli : identifiant lisible). */
+    fun itemName(itemId: String): String {
+        val path = itemId.substringAfter(':', itemId)
+        if (path.isBlank()) return itemId
+        ensureLang()
+        val map = lang
+        if (map != null) {
+            map["item.minecraft.$path"]?.let { return it }
+            map["block.minecraft.$path"]?.let { return it }
+        }
+        return path.split('_')
+            .filter { it.isNotEmpty() }
+            .joinToString(" ") { w -> w.replaceFirstChar { it.titlecase(Locale.ROOT) } }
+    }
+
+    private fun ensureLang() {
+        if (lang != null) return
+        synchronized(lock) {
+            if (lang != null) return
+            val map = HashMap<String, String>(6000)
+            try {
+                val ctx = appContext
+                if (ctx != null) {
+                    val txt = ctx.assets.open("mc/lang/fr_fr.json")
+                        .bufferedReader(Charsets.UTF_8)
+                        .use { it.readText() }
+                    val obj = JSONObject(txt)
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = obj.optString(k, "")
+                        if (v.isNotEmpty()) map[k] = v
+                    }
+                }
+            } catch (_: Exception) {
+                // pas de noms traduits : repli sur les identifiants
+            }
+            lang = map
+        }
+    }
+
+    /**
+     * Rend une chaîne affichable par la police ASCII 128x128 de Minecraft :
+     * accents retirés, ponctuation typographique convertie.
+     */
+    fun sanitize(input: String): String {
+        if (input.isEmpty()) return ""
+        val noFormat = if (input.indexOf('§') >= 0) input.replace(Regex("§."), "") else input
+        val decomposed = Normalizer.normalize(noFormat, Normalizer.Form.NFD).replace(DIACRITICS, "")
+        val sb = StringBuilder(decomposed.length + 4)
+        for (ch in decomposed) {
+            when {
+                ch.code in 32..126 -> sb.append(ch)
+                ch == 'œ' || ch == 'Œ' -> sb.append(if (ch == 'œ') "oe" else "OE")
+                ch == 'æ' || ch == 'Æ' -> sb.append(if (ch == 'æ') "ae" else "AE")
+                ch == '·' -> sb.append('-')
+                ch == '—' || ch == '–' || ch == '−' -> sb.append('-')
+                ch == '’' || ch == '‘' -> sb.append('\'')
+                ch == '“' || ch == '”' || ch == '«' || ch == '»' -> sb.append('"')
+                ch == '…' -> sb.append("...")
+                ch == '×' -> sb.append('x')
+                ch == '°' -> sb.append(" deg")
+                ch == '\n' || ch == '\t' -> sb.append(' ')
+                else -> sb.append('?')
+            }
+        }
+        return sb.toString()
+    }
+}
