@@ -79,6 +79,16 @@ fun formatDurationTicks(ticks: Int): String {
     return if (totalSeconds >= 60) "${totalSeconds / 60} min ${totalSeconds % 60} s" else "$totalSeconds s"
 }
 
+/** Couleur d'un point d'entité sur la carte selon les flags ENTITY_* du protocole. */
+fun entityColor(flags: Int): Int = when {
+    flags and Protocol.ENTITY_PLAYER != 0 -> 0xFF55FFFF.toInt()
+    flags and Protocol.ENTITY_ITEM != 0 -> 0xFFFFD700.toInt()
+    flags and Protocol.ENTITY_BOSS != 0 -> 0xFFFF55FF.toInt()
+    flags and Protocol.ENTITY_HOSTILE != 0 -> 0xFFFF4040.toInt()
+    flags and Protocol.ENTITY_PASSIVE != 0 -> 0xFF66FF66.toInt()
+    else -> 0xFFDDDDDD.toInt()
+}
+
 fun oneDecimal(v: Double): String = String.format(Locale.ROOT, "%.1f", v)
 
 fun oneDecimal(v: Float): String = String.format(Locale.ROOT, "%.1f", v)

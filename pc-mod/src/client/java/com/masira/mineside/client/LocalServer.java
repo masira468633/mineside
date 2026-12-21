@@ -81,6 +81,8 @@ final class LocalServer {
 		volatile long lastPongMs;
 		/** Chunks carte déjà envoyés à cette session, par dimension (accès concurrents client/lecteur). */
 		final Map<String, java.util.Set<Long>> sentChunks = new java.util.concurrent.ConcurrentHashMap<>();
+		/** Empreintes des derniers payloads envoyés (clé mode#chunk) pour détecter les constructions. */
+		final Map<String, Long> chunkHashes = new java.util.concurrent.ConcurrentHashMap<>();
 		Thread writerThread;
 		Thread readerThread;
 
@@ -299,7 +301,8 @@ final class LocalServer {
 				session.deviceId = hello.deviceId();
 				session.deviceName = hello.deviceName().isBlank() ? "Android" : hello.deviceName();
 				reply(session, Protocol.HELLO_ACK, new Messages.HelloAck(Protocol.VERSION, MineSideClient.MOD_VERSION,
-						"MineSide", isPairingOpen(), Protocol.CAP_INVENTORY | Protocol.CAP_MAP));
+						"MineSide", isPairingOpen(),
+						Protocol.CAP_INVENTORY | Protocol.CAP_MAP | Protocol.CAP_MAP_CAVE | Protocol.CAP_ENTITIES));
 				session.phase = hello.authMode() == 1 ? Phase.WAIT_AUTH : Phase.WAIT_PAIR;
 				return true;
 			}
@@ -362,10 +365,13 @@ final class LocalServer {
 					}
 					case Protocol.SET_SUBSCRIPTIONS -> {
 						Messages.Subscriptions sub = Messages.Subscriptions.decode(r);
+						boolean mapOn = sub.mapEnabled() && config.mapStreaming == 1 && config.mapRadiusChunks > 0;
+						int mode = sub.mapMode() == Protocol.MAP_KIND_CAVE ? Protocol.MAP_KIND_CAVE : Protocol.MAP_KIND_SURFACE;
 						Messages.Subscriptions sanitized = new Messages.Subscriptions(
-								sub.mapEnabled() && config.mapStreaming == 1 && config.mapRadiusChunks > 0,
+								mapOn,
 								sub.mapEnabled() ? Math.min(sub.mapRadiusChunks(), config.mapRadiusChunks) : 0,
-								Math.min(sub.stateRateHz(), config.stateRateHz), sub.eventsEnabled(), sub.inventoryEnabled());
+								Math.min(sub.stateRateHz(), config.stateRateHz), sub.eventsEnabled(), sub.inventoryEnabled(),
+								mode, mapOn && sub.entitiesEnabled());
 						session.subscriptions = sanitized;
 						listener.onSubscriptions(session, sanitized);
 					}
@@ -416,6 +422,7 @@ final class LocalServer {
 			case Messages.InventorySlot m -> m.encode(w);
 			case Messages.MapChunk m -> m.encode(w);
 			case Messages.ChunkUnload m -> m.encode(w);
+			case Messages.Entities m -> m.encode(w);
 			default -> throw new IllegalArgumentException("Message non encodable: " + message.getClass());
 		}
 		return w.toByteArray();

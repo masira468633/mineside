@@ -20,6 +20,8 @@ import com.masira.mineside.protocol.Messages.AuthOk;
 import com.masira.mineside.protocol.Messages.BiomeEntry;
 import com.masira.mineside.protocol.Messages.Bye;
 import com.masira.mineside.protocol.Messages.ChunkUnload;
+import com.masira.mineside.protocol.Messages.Entities;
+import com.masira.mineside.protocol.Messages.EntityEntry;
 import com.masira.mineside.protocol.Messages.MapChunk;
 import com.masira.mineside.protocol.Messages.PaletteEntry;
 import com.masira.mineside.protocol.Messages.Effect;
@@ -189,7 +191,7 @@ public class ProtocolTest {
 		assertEquals(mapChunk.biomes(), decodedChunk.biomes());
 		assertArrayEquals(columns, decodedChunk.columns());
 
-		ChunkUnload unload = new ChunkUnload("minecraft:the_nether", 5, -6);
+		ChunkUnload unload = new ChunkUnload("minecraft:the_nether", 5, -6, Protocol.MAP_KIND_CAVE);
 		w = new PayloadWriter();
 		unload.encode(w);
 		assertEquals(unload, roundTrip(Protocol.CHUNK_UNLOAD, w.toByteArray(), ChunkUnload::decode));
@@ -234,10 +236,17 @@ public class ProtocolTest {
 		delta.encode(w);
 		assertEquals(delta, roundTrip(Protocol.INVENTORY_SLOT, w.toByteArray(), InventorySlot::decode));
 
-		Subscriptions sub = new Subscriptions(true, 8, 10, false, true);
+		Subscriptions sub = new Subscriptions(true, 8, 10, false, true, Protocol.MAP_KIND_CAVE, true);
 		w = new PayloadWriter();
 		sub.encode(w);
 		assertEquals(sub, roundTrip(Protocol.SET_SUBSCRIPTIONS, w.toByteArray(), Subscriptions::decode));
+
+		Entities entities = new Entities("minecraft:overworld", List.of(
+				new EntityEntry(42, 12.5, 64.0, -3.25, "minecraft:zombie", Protocol.ENTITY_HOSTILE, ""),
+				new EntityEntry(7, 1.0, 70.0, 2.0, "minecraft:player", Protocol.ENTITY_PLAYER, "Alex")));
+		w = new PayloadWriter();
+		entities.encode(w);
+		assertEquals(entities, roundTrip(Protocol.ENTITIES, w.toByteArray(), Entities::decode));
 
 		RequestSync req = new RequestSync(Protocol.SYNC_WORLD | Protocol.SYNC_INVENTORY);
 		w = new PayloadWriter();
@@ -282,6 +291,6 @@ public class ProtocolTest {
 		ChunkUnload unload = new ChunkUnload("minecraft:overworld", 1, -2);
 		w = new PayloadWriter();
 		unload.encode(w);
-		assertEquals("00136d696e6563726166743a6f766572776f726c6400000001fffffffe", FrameCodec.hex(w.toByteArray()));
+		assertEquals("00136d696e6563726166743a6f766572776f726c6400000001fffffffe00", FrameCodec.hex(w.toByteArray()));
 	}
 }

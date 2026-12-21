@@ -1,25 +1,21 @@
 package com.masira.mineside.ui
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,263 +23,250 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.masira.mineside.MineSideViewModel
 import com.masira.mineside.UiState
 import com.masira.mineside.protocol.Messages
 import com.masira.mineside.protocol.Protocol
+import com.masira.mineside.ui.mc.DurabilityBar
+import com.masira.mineside.ui.mc.ItemIcon
+import com.masira.mineside.ui.mc.McAssets
+import com.masira.mineside.ui.mc.McButton
+import com.masira.mineside.ui.mc.McColors
+import com.masira.mineside.ui.mc.McPanel
+import com.masira.mineside.ui.mc.McSlot
+import com.masira.mineside.ui.mc.McText
 
 @Composable
 fun InventoryScreen(state: UiState, vm: MineSideViewModel) {
-    var selected by remember { mutableStateOf<Messages.Slot?>(null) }
     val inventory = state.inventory
 
-    Column(
+    if (inventory == null || inventory.slots.size != Protocol.INVENTORY_SLOTS) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            McPanel(title = "INVENTAIRE", modifier = Modifier.fillMaxWidth(), titlePx = 1.6f) {
+                McText(
+                    "Inventaire pas encore recu. Il est envoye des que le joueur est en jeu ; tu peux aussi forcer une synchronisation.",
+                    px = 1.25f,
+                    color = McColors.TextDim,
+                    maxWidthDp = 700f,
+                )
+                Spacer(Modifier.height(8.dp))
+                McButton("DEMANDER UNE SYNCHRONISATION", vm::requestSync, height = 26.dp, fontPx = 1.2f)
+            }
+        }
+        return
+    }
+
+    var selectedIndex by remember { mutableStateOf<Int?>(null) }
+    val slots = inventory.slots
+    val hotbar = slots.subList(0, 9)
+    val main = slots.subList(9, 36)
+    val equipment = listOf(39, 38, 37, 36, 40).map { slots[it] }
+    val equipmentLabels = listOf("TETE", "TORSE", "JAMBES", "PIEDS", "MAIN G.")
+
+    val usedHotbar = hotbar.count { !it.empty }
+    val usedMain = main.count { !it.empty }
+    val totalItems = (hotbar + main).filter { !it.empty }.sumOf { it.count }
+
+    Row(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (inventory == null || inventory.slots.size != Protocol.INVENTORY_SLOTS) {
-            SectionCard("Inventaire") {
-                Text(
-                    "Inventaire pas encore reçu. Il est envoyé dès que le joueur est en jeu ; tu peux aussi forcer une synchronisation.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = vm::requestSync, shape = RoundedCornerShape(12.dp)) {
-                    Text("Demander une synchronisation")
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            return@Column
-        }
-
-        val slots = inventory.slots
-        val hotbar = slots.subList(0, 9)
-        val main = slots.subList(9, 36)
-        val equipment = listOf(39, 38, 37, 36, 40).map { slots[it] }
-
-        val usedHotbar = hotbar.count { !it.empty }
-        val usedMain = main.count { !it.empty }
-        val totalItems = (hotbar + main).filter { !it.empty }.sumOf { it.count }
-
-        SectionCard("Résumé") {
-            Row(
+        Column(
+            modifier = Modifier
+                .weight(1.3f)
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            McPanel(
+                title = "INVENTAIRE",
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text("$totalItems objets", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "${usedHotbar + usedMain} / 36 emplacements utilisés",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                padding = 8.dp,
+                titlePx = 1.55f,
+                titleRight = {
+                    McText(
+                        "$totalItems OBJETS - ${usedHotbar + usedMain}/36 - SYNC #${inventory.syncId}",
+                        px = 1.05f,
+                        color = McColors.TextDim,
                     )
-                }
-                Text(
-                    "sync #${inventory.syncId}",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        SectionCard("Barre rapide · $usedHotbar / 9") {
-            SlotGrid(hotbar, badge = { (it.index + 1).toString() }) { selected = it }
-        }
-
-        SectionCard("Inventaire · $usedMain / 27") {
-            SlotGrid(main, badge = { (it.index - 8).toString() }) { selected = it }
-        }
-
-        SectionCard("Armure & main secondaire") {
-            SlotGrid(
-                equipment,
-                badge = { slot ->
-                    when (slot.index) {
-                        39 -> "Tête"
-                        38 -> "Plastron"
-                        37 -> "Jambes"
-                        36 -> "Pieds"
-                        40 -> "Main sec."
-                        else -> slot.index.toString()
-                    }
                 },
-            ) { selected = it }
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    main.chunked(9).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            row.forEach { slot ->
+                                InvSlot(slot, selectedIndex == slot.index) { selectedIndex = slot.index }
+                            }
+                        }
+                    }
+                }
+            }
+
+            McPanel(
+                title = "BARRE RAPIDE",
+                modifier = Modifier.fillMaxWidth(),
+                padding = 8.dp,
+                titlePx = 1.45f,
+                titleRight = { McText("$usedHotbar / 9", px = 1.05f, color = McColors.TextDim) },
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    hotbar.forEach { slot ->
+                        InvSlot(slot, selectedIndex == slot.index) { selectedIndex = slot.index }
+                    }
+                }
+            }
+
+            McPanel(
+                title = "ARMURE & MAIN SECONDAIRE",
+                modifier = Modifier.fillMaxWidth(),
+                padding = 8.dp,
+                titlePx = 1.45f,
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    equipment.forEachIndexed { i, slot ->
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            InvSlot(slot, selectedIndex == slot.index, size = 36.dp) {
+                                selectedIndex = slot.index
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            McText(equipmentLabels[i], px = 0.9f, color = McColors.Yellow)
+                        }
+                    }
+                }
+            }
         }
 
-        Spacer(Modifier.height(8.dp))
-    }
-
-    selected?.let { slot ->
-        SlotDialog(slot, onDismiss = { selected = null })
-    }
-}
-
-@Composable
-private fun SlotGrid(
-    slots: List<Messages.Slot>,
-    badge: (Messages.Slot) -> String,
-    onSelect: (Messages.Slot) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        slots.chunked(3).forEach { row ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                row.forEach { slot ->
-                    SlotCard(
-                        slot = slot,
-                        badge = badge(slot),
-                        modifier = Modifier.weight(1f),
-                        onClick = { onSelect(slot) },
-                    )
-                }
-                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+        McPanel(
+            title = "DETAIL",
+            modifier = Modifier
+                .weight(0.8f)
+                .fillMaxHeight(),
+            padding = 8.dp,
+            titlePx = 1.45f,
+        ) {
+            val selected = selectedIndex?.let { slots.getOrNull(it) }
+            if (selected == null) {
+                McText(
+                    "Touche un emplacement pour voir ses details.",
+                    px = 1.15f,
+                    color = McColors.TextDim,
+                    maxWidthDp = 260f,
+                )
+            } else {
+                ItemDetail(selected)
             }
         }
     }
 }
 
+/** Emplacement d'inventaire style Minecraft : slot.png, icône, quantité en bas à droite, durabilité en bas. */
 @Composable
-private fun SlotCard(
+private fun InvSlot(
     slot: Messages.Slot,
-    badge: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
+    selected: Boolean,
+    size: Dp = 34.dp,
+    onSelect: () -> Unit,
 ) {
     val empty = slot.empty
-    val borderColor = if (slot.enchanted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-    Surface(
-        onClick = onClick,
-        enabled = !empty,
-        shape = RoundedCornerShape(14.dp),
-        color = if (empty) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, borderColor),
-        modifier = modifier.height(98.dp),
+    Box(
+        Modifier
+            .size(size)
+            .clickable(enabled = !empty, onClick = onSelect),
     ) {
-        if (empty) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    badge,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                    textAlign = TextAlign.Center,
-                )
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        badge,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                    when {
-                        slot.count > 1 -> Text(
-                            "×${slot.count}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        slot.enchanted -> Text("✦", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        McSlot(size = size) {
+            if (!empty) {
+                ItemIcon(slot.itemId, size * 0.82f)
+                if (slot.count > 1) {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 2.dp, bottom = 1.dp),
+                    ) {
+                        McText(slot.count.toString(), px = 1.05f, color = Color.White)
                     }
                 }
-                Spacer(Modifier.weight(1f))
-                Text(
-                    slot.customName.ifBlank { prettifyId(slot.itemId) },
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    lineHeight = 15.sp,
-                )
                 if (slot.maxDamage > 0) {
-                    Spacer(Modifier.height(4.dp))
                     val remaining = (slot.maxDamage - slot.damage).coerceAtLeast(0)
-                    val fraction = remaining / slot.maxDamage.toFloat()
-                    LinearProgressIndicator(
-                        progress = { fraction.coerceIn(0f, 1f) },
+                    val frac = remaining.toFloat() / slot.maxDamage.toFloat()
+                    DurabilityBar(
+                        fraction = frac,
                         modifier = Modifier
+                            .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .height(3.dp),
-                        color = when {
-                            fraction > 0.5f -> MaterialTheme.colorScheme.primary
-                            fraction > 0.2f -> MaterialTheme.colorScheme.tertiary
-                            else -> MaterialTheme.colorScheme.error
-                        },
-                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        strokeCap = StrokeCap.Round,
+                            .padding(horizontal = 3.dp, vertical = 3.dp),
+                        height = 3.dp,
                     )
                 }
             }
+        }
+        if (!empty && slot.enchanted) {
+            Box(Modifier.matchParentSize().border(1.dp, McColors.Aqua.copy(alpha = 0.75f)))
+        }
+        if (selected) {
+            Box(Modifier.matchParentSize().border(2.dp, McColors.Yellow))
         }
     }
 }
 
 @Composable
-private fun SlotDialog(slot: Messages.Slot, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Fermer") }
-        },
-        title = { Text(slot.customName.ifBlank { prettifyId(slot.itemId) }) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    slot.itemId,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(4.dp))
-                InfoRow("Emplacement", Protocol.slotLabel(slot.index))
-                InfoRow("Quantité", slot.count.toString())
-                if (slot.maxDamage > 0) {
-                    val remaining = (slot.maxDamage - slot.damage).coerceAtLeast(0)
-                    InfoRow("Durabilité", "$remaining / ${slot.maxDamage} (${remaining * 100 / slot.maxDamage} %)")
-                    LinearProgressIndicator(
-                        progress = { (remaining / slot.maxDamage.toFloat()).coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp),
-                        strokeCap = StrokeCap.Round,
-                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    )
-                }
-                InfoRow("Enchanté", if (slot.enchanted) "Oui" else "Non")
-                if (slot.hasCustomName) {
-                    InfoRow("Nom personnalisé", slot.customName)
-                }
-            }
-        },
-    )
+private fun ItemDetail(slot: Messages.Slot) {
+    val custom = slot.customName
+    val name = if (slot.hasCustomName && custom.isNotBlank()) custom else McAssets.itemName(slot.itemId)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        McSlot(size = 46.dp) {
+            ItemIcon(slot.itemId, 38.dp)
+        }
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            McText(
+                name,
+                px = 1.45f,
+                color = if (slot.enchanted) McColors.Aqua else McColors.Text,
+                maxWidthDp = 210f,
+            )
+            Spacer(Modifier.height(2.dp))
+            McText(slot.itemId, px = 0.95f, color = McColors.TextDim, maxWidthDp = 210f)
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    DetailRow("EMPLACEMENT", Protocol.slotLabel(slot.index))
+    DetailRow("QUANTITE", slot.count.toString())
+    if (slot.maxDamage > 0) {
+        val remaining = (slot.maxDamage - slot.damage).coerceAtLeast(0)
+        DetailRow("DURABILITE", "$remaining / ${slot.maxDamage} (${remaining * 100 / slot.maxDamage} %)")
+        DurabilityBar(
+            fraction = remaining.toFloat() / slot.maxDamage.toFloat(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 3.dp),
+            height = 6.dp,
+        )
+    }
+    DetailRow("ENCHANTE", if (slot.enchanted) "Oui" else "Non")
+    if (slot.hasCustomName) {
+        DetailRow("NOM PERSONNALISE", custom)
+    }
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        McText(label, px = 1.0f, color = McColors.Yellow)
+        Spacer(Modifier.weight(1f))
+        McText(value, px = 1.1f, color = McColors.Text, maxWidthDp = 200f)
+    }
 }

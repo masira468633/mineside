@@ -197,13 +197,57 @@ public final class Messages {
 		}
 	}
 
-	public record ChunkUnload(String dimension, int chunkX, int chunkZ) {
+	public record ChunkUnload(String dimension, int chunkX, int chunkZ, int kind) {
+		public ChunkUnload(String dimension, int chunkX, int chunkZ) {
+			this(dimension, chunkX, chunkZ, Protocol.MAP_KIND_SURFACE);
+		}
+
 		public void encode(PayloadWriter w) {
-			w.writeString(dimension).writeI32(chunkX).writeI32(chunkZ);
+			w.writeString(dimension).writeI32(chunkX).writeI32(chunkZ).writeU8(kind);
 		}
 
 		public static ChunkUnload decode(PayloadReader r) {
-			return new ChunkUnload(r.readString(), r.readI32(), r.readI32());
+			String dimension = r.readString();
+			int chunkX = r.readI32(), chunkZ = r.readI32();
+			int kind = r.remaining() >= 1 ? r.readU8() : Protocol.MAP_KIND_SURFACE;
+			return new ChunkUnload(dimension, chunkX, chunkZ, kind);
+		}
+	}
+
+	/** Entité proche du joueur (radar de la carte). flags = ENTITY_* de Protocol. */
+	public record EntityEntry(int id, double x, double y, double z, String typeId, int flags, String name) {
+		public void encode(PayloadWriter w) {
+			w.writeI32(id).writeF64(x).writeF64(y).writeF64(z).writeString(typeId).writeU8(flags).writeString(name);
+		}
+
+		public static EntityEntry decode(PayloadReader r) {
+			return new EntityEntry(r.readI32(), r.readF64(), r.readF64(), r.readF64(), r.readString(), r.readU8(),
+					r.readString());
+		}
+	}
+
+	/** Instantané périodique des entités autour du joueur (message ENTITIES). */
+	public record Entities(String dimension, List<EntityEntry> entities) {
+		public static final int MAX_ENTITIES = 128;
+
+		public void encode(PayloadWriter w) {
+			w.writeString(dimension).writeVarInt(entities.size());
+			for (EntityEntry e : entities) {
+				e.encode(w);
+			}
+		}
+
+		public static Entities decode(PayloadReader r) {
+			String dimension = r.readString();
+			int n = r.readVarInt();
+			if (n < 0 || n > MAX_ENTITIES) {
+				throw new ProtocolException("Trop d'entités: " + n);
+			}
+			List<EntityEntry> list = new ArrayList<>(n);
+			for (int i = 0; i < n; i++) {
+				list.add(EntityEntry.decode(r));
+			}
+			return new Entities(dimension, List.copyOf(list));
 		}
 	}
 
@@ -312,25 +356,40 @@ public final class Messages {
 	// ---------------------------------------------------------------- commandes téléphone
 
 	public record Subscriptions(boolean mapEnabled, int mapRadiusChunks, int stateRateHz, boolean eventsEnabled,
-			boolean inventoryEnabled) {
+			boolean inventoryEnabled, int mapMode, boolean entitiesEnabled) {
+		public Subscriptions(boolean mapEnabled, int mapRadiusChunks, int stateRateHz, boolean eventsEnabled,
+				boolean inventoryEnabled) {
+			this(mapEnabled, mapRadiusChunks, stateRateHz, eventsEnabled, inventoryEnabled, Protocol.MAP_KIND_SURFACE, false);
+		}
+
 		public void encode(PayloadWriter w) {
 			w.writeBool(mapEnabled).writeU8(mapRadiusChunks).writeU16(stateRateHz).writeBool(eventsEnabled)
-					.writeBool(inventoryEnabled);
+					.writeBool(inventoryEnabled).writeU8(mapMode).writeBool(entitiesEnabled);
 		}
 
 		public static Subscriptions decode(PayloadReader r) {
-			Subscriptions s = new Subscriptions(r.readBool(), r.readU8(), r.readU16(), r.readBool(), r.readBool());
+			boolean mapEnabled = r.readBool();
+			int radius = r.readU8();
+			int rate = r.readU16();
+			boolean events = r.readBool();
+			boolean inventory = r.readBool();
+			int mapMode = r.remaining() >= 1 ? r.readU8() : Protocol.MAP_KIND_SURFACE;
+			boolean entities = r.remaining() >= 1 ? r.readBool() : false;
+			Subscriptions s = new Subscriptions(mapEnabled, radius, rate, events, inventory, mapMode, entities);
 			if (s.stateRateHz() < 1 || s.stateRateHz() > 10) {
 				throw new ProtocolException("stateRateHz hors bornes: " + s.stateRateHz());
 			}
 			if (s.mapRadiusChunks() > 32) {
 				throw new ProtocolException("mapRadiusChunks hors bornes: " + s.mapRadiusChunks());
 			}
+			if (s.mapMode() != Protocol.MAP_KIND_SURFACE && s.mapMode() != Protocol.MAP_KIND_CAVE) {
+				throw new ProtocolException("mapMode inconnu: " + s.mapMode());
+			}
 			return s;
 		}
 
 		public static Subscriptions defaults() {
-			return new Subscriptions(false, 0, 10, false, true);
+			return new Subscriptions(false, 0, 10, false, true, Protocol.MAP_KIND_SURFACE, false);
 		}
 	}
 

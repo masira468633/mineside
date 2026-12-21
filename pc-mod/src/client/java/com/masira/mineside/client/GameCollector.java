@@ -19,6 +19,11 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.biome.Biome;
@@ -33,6 +38,8 @@ import net.minecraft.world.level.storage.WorldData;
 final class GameCollector implements LocalServer.Listener {
 	private static final long WORLD_HEARTBEAT_MS = 250L;
 	private static final long INVENTORY_POLL_MS = 100L;
+	private static final long ENTITIES_PUSH_MS = 250L;
+	private static final double ENTITY_RADIUS = 64.0;
 	private static final int SLOT_COUNT = Protocol.INVENTORY_SLOTS;
 	private static final int MAX_EFFECTS = 64;
 	private static final int MAX_NAME_CHARS = 128;
@@ -57,6 +64,7 @@ final class GameCollector implements LocalServer.Listener {
 	private long lastWorldAt;
 	private long lastPlayerAt;
 	private long lastInventoryAt;
+	private long lastEntitiesAt;
 	private volatile String worldLabel = "";
 	private volatile String currentWorldKey = "";
 
@@ -176,6 +184,7 @@ final class GameCollector implements LocalServer.Listener {
 			lastWorldAt = 0L;
 			lastPlayerAt = 0L;
 			lastInventoryAt = 0L;
+			lastEntitiesAt = 0L;
 		}
 		List<LocalServer.ClientSession> sessions = server.readySessions();
 
@@ -222,6 +231,24 @@ final class GameCollector implements LocalServer.Listener {
 		if (now - lastInventoryAt >= INVENTORY_POLL_MS) {
 			pollInventory(sessions, player);
 			lastInventoryAt = now;
+		}
+		if (now - lastEntitiesAt >= ENTITIES_PUSH_MS) {
+			boolean anyEntities = false;
+			for (LocalServer.ClientSession session : sessions) {
+				if (session.subscriptions.entitiesEnabled()) {
+					anyEntities = true;
+					break;
+				}
+			}
+			if (anyEntities) {
+				byte[] payload = LocalServer.encode(buildEntities(level, player));
+				for (LocalServer.ClientSession session : sessions) {
+					if (session.subscriptions.entitiesEnabled()) {
+						server.send(session, Protocol.ENTITIES, payload);
+					}
+				}
+			}
+			lastEntitiesAt = now;
 		}
 		if (config.mapStreaming == 1) {
 			map.tick(level, player, sessions, server, currentWorldKey, level.dimension().identifier().toString());
@@ -398,6 +425,53 @@ final class GameCollector implements LocalServer.Listener {
 		}
 		return new Messages.WorldState(worldKey, worldName, serverAddress, dimension, dayTime, gameTime, biome, flags,
 				difficulty, level.getSeaLevel(), seed);
+	}
+
+	private Messages.Entities buildEntities(ClientLevel level, LocalPlayer player) {
+		List<Messages.EntityEntry> list = new ArrayList<>();
+		String dimension = level.dimension().identifier().toString();
+		double px = player.getX();
+		double pz = player.getZ();
+		double maxDist2 = ENTITY_RADIUS * ENTITY_RADIUS;
+		for (Entity entity : level.entitiesForRendering()) {
+			if (entity == null || entity == player || !entity.isAlive()) {
+				continue;
+			}
+			double ex = entity.getX();
+			double ez = entity.getZ();
+			double dx = ex - px;
+			double dz = ez - pz;
+			if (dx * dx + dz * dz > maxDist2) {
+				continue;
+			}
+			boolean isPlayer = entity instanceof Player;
+			boolean isItem = entity instanceof ItemEntity;
+			if (!isPlayer && !isItem && !(entity instanceof LivingEntity)) {
+				continue;
+			}
+			Identifier id = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
+			String typeId = id != null ? id.toString() : "minecraft:unknown";
+			int flags = 0;
+			if (isPlayer) {
+				flags |= Protocol.ENTITY_PLAYER;
+			} else if (isItem) {
+				flags |= Protocol.ENTITY_ITEM;
+			} else if (entity instanceof Enemy) {
+				flags |= Protocol.ENTITY_HOSTILE;
+			} else {
+				flags |= Protocol.ENTITY_PASSIVE;
+			}
+			if (typeId.contains("wither") || typeId.contains("ender_dragon") || typeId.contains("warden")) {
+				flags |= Protocol.ENTITY_BOSS;
+			}
+			String name = isPlayer ? truncate(entity.getName().getString(), 48) : "";
+			list.add(new com.masira.mineside.protocol.Messages.EntityEntry(entity.getId(), ex, entity.getY(), ez, typeId,
+					flags, name));
+			if (list.size() >= Messages.Entities.MAX_ENTITIES) {
+				break;
+			}
+		}
+		return new Messages.Entities(dimension, List.copyOf(list));
 	}
 
 	private static Messages.PlayerState buildPlayer(LocalPlayer player) {

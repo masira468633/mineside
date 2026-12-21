@@ -102,8 +102,313 @@ try {
     }
     [System.IO.File]::WriteAllBytes($langDest, $langBytes)
     Write-Host "Langue : $([math]::Round($langBytes.Length / 1KB)) Ko"
+
+    # --- Icônes : résolution des définitions d'objets (items/*.json, modèles, textures) ---
+    Add-Type -AssemblyName System.Drawing
+    $assetDir = $OutDir
+
+    function ConvertTo-Hash($o) {
+        if ($null -eq $o) { return $null }
+        if ($o -is [System.Management.Automation.PSCustomObject]) {
+            $h = @{}
+            foreach ($p in $o.PSObject.Properties) { $h[$p.Name] = ConvertTo-Hash $p.Value }
+            return $h
+        }
+        if ($o -is [System.Collections.IList]) {
+            $list = @()
+            foreach ($i in $o) { $list += ,(ConvertTo-Hash $i) }
+            return $list
+        }
+        return $o
+    }
+    function Get-McJson([string]$path) {
+        $e = $zip.GetEntry($path)
+        if (-not $e) { return $null }
+        $sr = New-Object System.IO.StreamReader($e.Open())
+        try { $txt = $sr.ReadToEnd() } finally { $sr.Dispose() }
+        try { return (ConvertTo-Hash ($txt | ConvertFrom-Json)) } catch { return $null }
+    }
+
+    $defCache = @{}
+    function Get-ItemDef([string]$name) {
+        if ($defCache.ContainsKey($name)) { return $defCache[$name] }
+        $d = Get-McJson "assets/minecraft/items/$name.json"
+        $defCache[$name] = $d
+        return $d
+    }
+
+    $texCache = @{}
+    function Get-ModelTexMap([string]$modelPath, [int]$depth = 0) {
+        if (-not $modelPath -or $depth -gt 8) { return @{} }
+        $modelPath = $modelPath -replace '^minecraft:', ''
+        if ($texCache.ContainsKey($modelPath)) { return $texCache[$modelPath] }
+        $j = Get-McJson "assets/minecraft/models/$modelPath.json"
+        $map = @{}
+        if ($j) {
+            if ($j['parent']) {
+                $p = Get-ModelTexMap (([string]($j['parent']))) ($depth + 1)
+                foreach ($k in $p.Keys) { $map[$k] = $p[$k] }
+            }
+            if ($j['textures']) { foreach ($k in $j['textures'].Keys) { $map[$k] = ([string]($j['textures'][$k])) } }
+            foreach ($k in @($map.Keys)) {
+                $v = $map[$k]; $g = 0
+                while ($v.StartsWith('#') -and $g -lt 8) {
+                    $ref = $v.Substring(1)
+                    if ($map.ContainsKey($ref)) { $v = $map[$ref] } else { break }
+                    $g++
+                }
+                $map[$k] = $v
+            }
+        }
+        $texCache[$modelPath] = $map
+        return $map
+    }
+
+    function Get-DefTexCandidates($def, [int]$depth = 0) {
+        if ($null -eq $def -or $depth -gt 10) { return @() }
+        $type = [string]$def['type']
+        if ($type -eq 'minecraft:model') {
+            $map = Get-ModelTexMap ([string]($def['model']))
+            $order = @('layer0','layer1','side','front','north','all','texture','base','east','west','up','south','top','bottom','wool','end','particle')
+            $out = @()
+            foreach ($k in $order) { if ($map.ContainsKey($k)) { $out += ([string]($map[$k])) } }
+            foreach ($k in $map.Keys) { if ($k -ne 'particle') { $out += ([string]($map[$k])) } }
+            return $out
+        }
+        if ($type -eq 'minecraft:select') {
+            if ($def['fallback']) { $r = Get-DefTexCandidates $def['fallback'] ($depth + 1); if ($r.Count -gt 0) { return $r } }
+            foreach ($c in @($def['cases'])) { if ($c -and $c['model']) { $r = Get-DefTexCandidates $c['model'] ($depth + 1); if (@($r).Count -gt 0) { return $r } } }
+        }
+        if ($type -eq 'minecraft:condition') {
+            foreach ($key in @('on_false','on_true')) { if ($def[$key]) { $r = Get-DefTexCandidates $def[$key] ($depth + 1); if (@($r).Count -gt 0) { return $r } } }
+        }
+        if ($type -eq 'minecraft:range_dispatch') {
+            if ($def['fallback']) { $r = Get-DefTexCandidates $def['fallback'] ($depth + 1); if (@($r).Count -gt 0) { return $r } }
+            foreach ($e in @($def['entries'])) { if ($e -and $e['model']) { $r = Get-DefTexCandidates $e['model'] ($depth + 1); if (@($r).Count -gt 0) { return $r } } }
+        }
+        if ($type -eq 'minecraft:composite') {
+            foreach ($m in @($def['models'])) { $r = Get-DefTexCandidates $m ($depth + 1); if (@($r).Count -gt 0) { return $r } }
+        }
+        return @()
+    }
+
+    function Resolve-Asset([string]$tex) {
+        if (-not $tex) { return $null }
+        $t = $tex.Trim() -replace '^minecraft:', ''
+        if ($t.StartsWith('#')) { return $null }
+        if ($t -match '^textures/') { $t = $t.Substring(9) }
+        if ($t -match '\.png$') { $t = $t.Substring(0, $t.Length - 4) }
+        $cands = @()
+        if ($t -match '^(item|block|entity)/') { $cands += "$t.png" }
+        $baseName = $t -replace '^(item|block|entity)/', ''
+        $cands += "item/$baseName.png"; $cands += "block/$baseName.png"; $cands += "entity/$baseName.png"
+        foreach ($c in $cands) {
+            if ($c.StartsWith('entity/')) {
+                $entry = "assets/minecraft/textures/$c"
+                if ($zip.GetEntry($entry)) { Save-Entry $entry $c; return $c }
+            } elseif (Test-Path (Join-Path $assetDir $c)) { return $c }
+        }
+        return $null
+    }
+
+    # --- Icônes spéciales dessinées en 16x16 (bouclier, lits, bannières, coffres, tetes, pot) ---
+    function Col([string]$hex) {
+        $hex = $hex.TrimStart('#')
+        return [System.Drawing.Color]::FromArgb(255, [Convert]::ToInt32($hex.Substring(0,2),16), [Convert]::ToInt32($hex.Substring(2,2),16), [Convert]::ToInt32($hex.Substring(4,2),16))
+    }
+    function Shade([System.Drawing.Color]$c, [double]$f) {
+        return [System.Drawing.Color]::FromArgb(255, [Math]::Min(255,[int]($c.R * $f)), [Math]::Min(255,[int]($c.G * $f)), [Math]::Min(255,[int]($c.B * $f)))
+    }
+    function New-Icon { return New-Object System.Drawing.Bitmap 16, 16, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb) }
+    function Px($bmp, [int]$x, [int]$y, $c) { if ($x -ge 0 -and $x -lt 16 -and $y -ge 0 -and $y -lt 16) { $bmp.SetPixel($x, $y, $c) } }
+    function Fill($bmp, [int]$x0, [int]$y0, [int]$x1, [int]$y1, $c) {
+        for ($y = $y0; $y -le $y1; $y++) { for ($x = $x0; $x -le $x1; $x++) { Px $bmp $x $y $c } }
+    }
+    function Draw-Pattern($bmp, [string[]]$rows, [hashtable]$pal) {
+        for ($y = 0; $y -lt $rows.Count; $y++) {
+            $row = $rows[$y]
+            for ($x = 0; $x -lt $row.Length; $x++) {
+                $ch = [string]$row[$x]
+                if ($pal.ContainsKey($ch)) { $c = $pal[$ch]; for ($dy = 0; $dy -lt 2; $dy++) { for ($dx = 0; $dx -lt 2; $dx++) { Px $bmp ($x*2+$dx) ($y*2+$dy) $c } } }
+            }
+        }
+    }
+    function Save-Icon($bmp, [string]$rel) {
+        $dest = Join-Path $assetDir $rel
+        New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
+        $bmp.Save($dest, [System.Drawing.Imaging.ImageFormat]::Png)
+        $bmp.Dispose()
+    }
+
+    $dyeHex = @{
+        white='F9FFFE'; orange='F9801D'; magenta='C74EBD'; light_blue='3AB3DA'; yellow='FED83D';
+        lime='80C71F'; pink='F38BAA'; gray='474F52'; light_gray='9D9D97'; cyan='169C9C';
+        purple='8932B8'; blue='3C44AA'; brown='835432'; green='5E7C16'; red='B02E26'; black='1D1D21'
+    }
+    $skullPal = @{
+        skeleton='D8D8D8|9A9A9A|2A2A2A'; wither='5A5A5A|3A3A3A|101010'; zombie='4C8B3A|356427|1B3A12';
+        creeper='58B558|3E8E3E|0E2A0E'; piglin='E2A18A|C07C68|3A1E1E'; dragon='2A2433|19161F|8A5BC0'; player='B5886A|3B2A1A|FFFFFF'
+    }
+    $skullRows = @{
+        skeleton=@('..SSSS..','.SSSSSS.','SSSSSSSS','SSKSSKSS','SSKSSKSS','SSSSSSSS','.SSKKSS.','..SSSS..');
+        wither=@('..SSSS..','.SSSSSS.','SSSSSSSS','SSKSSKSS','SSKSSKSS','SSSSSSSS','.SSKKSS.','..SSSS..');
+        zombie=@('..SSSS..','.SSSSSS.','SSSSSSSS','SSKSSKSS','SSKSSKSS','SSSSSSSS','.SSKKSS.','..SSSS..');
+        creeper=@('SSSSSSSS','SSSSSSSS','SKKSSKKS','SKKSSKKS','SSSKKSSS','SSKKKKSS','SSKKKKSS','SSSSSSSS');
+        piglin=@('..SSSS..','.SSSSSS.','SSSSSSSS','SSKSSKSS','SSSSSSSS','SSSGGSGS','.SSSSSS.','..SSSS..');
+        dragon=@('..SSSS..','.SSSSSS.','SSSSSSSS','SSKSSKSS','SSKSSKSS','SSSSSSSS','.SSKKSS.','..SSSS..');
+        player=@('..HHHH..','.HHHHHH.','HHHHHHHH','HHSSSSHH','SSKSSKSS','SSSSSSSS','.SSMMSS.','..SSSS..')
+    }
+    $specialOverrides = @{
+        'enchanted_golden_apple' = 'item/golden_apple.png';
+        'debug_stick' = 'item/stick.png';
+        'decorated_pot' = 'special/pot.png';
+        'copper_golem_statue' = 'block/copper_block.png';
+        'exposed_copper_golem_statue' = 'block/exposed_copper.png';
+        'weathered_copper_golem_statue' = 'block/weathered_copper.png';
+        'oxidized_copper_golem_statue' = 'block/oxidized_copper.png'
+    }
+    $chestSpecs = @{
+        chest = @('A87B42','6B4A24','C9C9C9'); trapped_chest = @('A87B42','6B4A24','D9534F');
+        ender_chest = @('1E3B3A','0E1F20','55FFFF'); copper_chest = @('C46B3C','8A4524','9BE3C6');
+        exposed_copper_chest = @('B8744E','7A4A30','9BE3C6'); weathered_copper_chest = @('7F9B7A','4E664C','9BE3C6');
+        oxidized_copper_chest = @('4FA38C','2E6B5C','9BE3C6')
+    }
+
+    $itemNames = @()
+    foreach ($e in $zip.Entries) {
+        if ($e.FullName -match '^assets/minecraft/items/(.+)\.json$') { $itemNames += $Matches[1] }
+    }
+    $itemNames = $itemNames | Sort-Object
+
+    $iconMap = [ordered]@{}
+    $unresolved = @()
+    foreach ($name in $itemNames) {
+        $rel = $null
+        if ($name -eq 'shield') {
+            $rel = 'special/shield.png'
+            if (-not (Test-Path (Join-Path $assetDir $rel))) {
+                $bmp = New-Icon
+                $rows = @(
+                    '................','....BBBBBBBB....','...BSSSSSSSSB...','...BSLLSSSSDB...',
+                    '...BSLSSSSSDB...','...BSSSSSSSDB...','...BSSSSSSSDB...','...BSSSSSSSDB...',
+                    '....BSSSSSDB....','....BSSSSSDB....','.....BSSSDB.....','......BSDB......',
+                    '.......BB.......','......WWWW......','.....WWWW.......','....WWWW........')
+                $pal = @{ B=(Shade (Col '2E2E2E') 1.0); S=(Col 'D8D8D8'); L=(Col 'F2F2F2'); D=(Col 'A4A4A4'); W=(Col '6B4E2E') }
+                for ($yy = 0; $yy -lt 16; $yy++) { for ($xx = 0; $xx -lt 16; $xx++) { $ch = [string]$rows[$yy][$xx]; if ($pal.ContainsKey($ch)) { Px $bmp $xx $yy $pal[$ch] } } }
+                Save-Icon $bmp $rel
+            }
+        } elseif ($name -match '^(white|orange|magenta|light_blue|yellow|lime|pink|gray|light_gray|cyan|purple|blue|brown|green|red|black)_banner$') {
+            $colorName = $Matches[1]
+            $rel = "special/banner_$colorName.png"
+            $c = Col $dyeHex[$colorName]; $light = Shade $c 1.18; $dark = Shade $c 0.72
+            $bmp = New-Icon
+            $pole = Col '6B4E2E'; $poleDark = Col '4A3520'
+            for ($y = 1; $y -le 14; $y++) { Px $bmp 2 $y $pole; if ($y -le 13) { Px $bmp 3 $y $poleDark } }
+            for ($y = 1; $y -le 9; $y++) { for ($x = 4; $x -le 13; $x++) { Px $bmp $x $y $(if (($x -eq 13) -or ($y -eq 9)) { $dark } elseif ($y -eq 1) { $light } else { $c }) } }
+            for ($y = 10; $y -le 12; $y++) {
+                if ($y -eq 10) { foreach ($x in @(4,5,6,7,8,9,10,11,12,13)) { Px $bmp $x $y $dark } }
+                if ($y -eq 11) { foreach ($x in @(4,5,11,12,13)) { Px $bmp $x $y $c } }
+                if ($y -eq 12) { foreach ($x in @(4,12)) { Px $bmp $x $y $dark } }
+            }
+            for ($x = 4; $x -le 13; $x++) { if ($x -ne 4) { Px $bmp $x 1 $light } }
+            Save-Icon $bmp $rel
+        } elseif ($name -match '^(white|orange|magenta|light_blue|yellow|lime|pink|gray|light_gray|cyan|purple|blue|brown|green|red|black)_bed$') {
+            $colorName = $Matches[1]
+            $rel = "special/bed_$colorName.png"
+            $c = Col $dyeHex[$colorName]; $light = Shade $c 1.15; $dark = Shade $c 0.72
+            $bmp = New-Icon
+            $wood = Col '8B6239'; $woodDark = Col '5A3E22'; $sheet = Col 'E4E4E4'; $pillow = Col 'FFFFFF'; $pillowShade = Col 'C9C9C9'
+            Fill $bmp 1 11 2 14 $woodDark; Fill $bmp 13 11 14 14 $woodDark
+            Fill $bmp 1 10 14 11 $wood; for ($x = 1; $x -le 14; $x++) { Px $bmp $x 11 $woodDark }
+            Fill $bmp 1 6 14 9 $sheet
+            Fill $bmp 4 5 13 9 $c; for ($y = 5; $y -le 9; $y++) { Px $bmp 13 $y $dark }; for ($x = 4; $x -le 13; $x++) { Px $bmp $x 5 $light }
+            Fill $bmp 1 4 4 6 $pillow; for ($y = 4; $y -le 6; $y++) { Px $bmp 4 $y $pillowShade }; Px $bmp 1 6 $pillowShade
+            for ($x = 1; $x -le 14; $x++) { Px $bmp $x 12 (Col '2A1C10') }
+            Save-Icon $bmp $rel
+        } elseif ($chestSpecs.ContainsKey($name)) {
+            $spec = $chestSpecs[$name]
+            $rel = "special/chest_$name.png"
+            $base = Col $spec[0]; $dark = Col $spec[1]; $latch = Col $spec[2]; $light = Shade $base 1.18
+            $bmp = New-Icon
+            Fill $bmp 1 3 14 12 $base
+            for ($x = 1; $x -le 14; $x++) { Px $bmp $x 3 $dark; Px $bmp $x 12 $dark; Px $bmp $x 7 $dark; Px $bmp $x 4 $light }
+            for ($y = 3; $y -le 12; $y++) { Px $bmp 1 $y $dark; Px $bmp 14 $y $dark }
+            Fill $bmp 7 6 8 8 $latch; Px $bmp 7 7 $dark; Px $bmp 8 7 $dark; Px $bmp 7 8 $dark; Px $bmp 8 8 $dark
+            Save-Icon $bmp $rel
+        } elseif ($name -match '^(skeleton_skull|wither_skeleton_skull|zombie_head|creeper_head|piglin_head|dragon_head|player_head)$') {
+            $kind = switch ($name) { 'skeleton_skull' { 'skeleton' } 'wither_skeleton_skull' { 'wither' } 'zombie_head' { 'zombie' } 'creeper_head' { 'creeper' } 'piglin_head' { 'piglin' } 'dragon_head' { 'dragon' } default { 'player' } }
+            $rel = "special/head_$kind.png"
+            if (-not (Test-Path (Join-Path $assetDir $rel))) {
+                $parts = $skullPal[$kind].Split('|')
+                $pal = @{ S=(Col $parts[0]); G=(Col $parts[1]); K=(Col $parts[2]); H=(Col '3B2A1A'); M=(Col '7A4A3A') }
+                $bmp = New-Icon
+                Draw-Pattern $bmp $skullRows[$kind] $pal
+                Save-Icon $bmp $rel
+            }
+        } elseif ($name -eq 'decorated_pot') {
+            $rel = 'special/pot.png'
+            $bmp = New-Icon
+            $rows = @('..DDDD..','.DDDDDD.','..DDDD..','.BSSSSB.','.BSDSSB.','.BSSDSB.','..SSSS..','..SSSS..')
+            $pal = @{ D=(Col '5A2E22'); B=(Col '7A4030'); S=(Col 'B4644A') }
+            Draw-Pattern $bmp $rows $pal
+            Save-Icon $bmp $rel
+        } elseif ($name -eq 'air') {
+            $rel = 'special/air.png'
+            if (-not (Test-Path (Join-Path $assetDir $rel))) {
+                $bmp = New-Icon
+                Save-Icon $bmp $rel
+            }
+        } elseif ($name -match '^waxed_(.+)$' -and $iconMap.Contains($Matches[1])) {
+            $rel = $iconMap[$Matches[1]]
+        } elseif (Test-Path (Join-Path $assetDir "item/$name.png")) {
+            $rel = "item/$name.png"
+        } elseif (Test-Path (Join-Path $assetDir "block/$name.png")) {
+            $rel = "block/$name.png"
+        } else {
+            $def = Get-ItemDef $name
+            if ($def -and $def['model']) {
+                foreach ($c in (Get-DefTexCandidates $def['model'])) {
+                    $a = Resolve-Asset $c
+                    if ($a) { $rel = $a; break }
+                }
+            }
+            if (-not $rel -and $specialOverrides.ContainsKey($name)) {
+                $o = $specialOverrides[$name]
+                if (Test-Path (Join-Path $assetDir $o)) { $rel = $o }
+            }
+            if (-not $rel) {
+                $bases = @($name)
+                foreach ($s in @('_slab','_stairs','_wall','_fence_gate','_fence','_trapdoor','_door','_button','_pressure_plate','_sign','_hanging_sign')) {
+                    if ($name.EndsWith($s)) { $bases += $name.Substring(0, $name.Length - $s.Length) }
+                }
+                foreach ($b in $bases) {
+                    foreach ($c in @("item/$b.png","block/$b.png","block/${b}_side.png","block/${b}_top.png","block/${b}_front.png","block/${b}_planks.png")) {
+                        if (Test-Path (Join-Path $assetDir $c)) { $rel = $c; break }
+                    }
+                    if ($rel) { break }
+                }
+            }
+        }
+        if ($rel) { $iconMap[$name] = $rel } else { $unresolved += $name }
+    }
+    $stillUnresolved = @()
+    foreach ($n in $unresolved) {
+        if ($n -match '^waxed_(.+)$' -and $iconMap.Contains($Matches[1])) { $iconMap[$n] = $iconMap[$Matches[1]] } else { $stillUnresolved += $n }
+    }
+    $unresolved = $stillUnresolved
+    $iconsJson = $iconMap | ConvertTo-Json -Depth 3
+    [System.IO.File]::WriteAllText((Join-Path $OutDir 'icons.json'), $iconsJson, [System.Text.UTF8Encoding]::new($false))
+    Write-Host "Icônes résolues : $($iconMap.Count) / $($itemNames.Count) ; non résolues : $($unresolved.Count)"
+    if ($unresolved.Count -gt 0) { Write-Host ("Non résolues : " + ($unresolved -join ', ')) }
 } finally {
     $zip.Dispose()
 }
 
 Write-Host "Assets Minecraft extraits : $count fichiers PNG -> $OutDir"
+
+
+
+
+
+
+

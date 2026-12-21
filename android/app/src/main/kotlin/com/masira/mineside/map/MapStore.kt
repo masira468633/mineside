@@ -4,22 +4,32 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.masira.mineside.protocol.Protocol
 
 /**
  * Stockage persistant de la carte (SQLite brut, sans Room) :
- * - `chunks` : payload MAP_CHUNK brut indexé par (worldKey, dimension, chunkX, chunkZ) ;
+ * - `chunks` : payload MAP_CHUNK brut indexé par (worldKey, dimension, chunkX, chunkZ, kind) ;
+ *   kind = 0 surface, 1 grotte (tranche Y courante du joueur) ;
  * - `waypoints` : waypoints et marqueurs de mort par monde + dimension.
  */
 class MapStore(context: Context) {
     private val helper = Helper(context.applicationContext)
 
-    fun saveChunk(worldKey: String, dimension: String, chunkX: Int, chunkZ: Int, payload: ByteArray) {
+    fun saveChunk(
+        worldKey: String,
+        dimension: String,
+        chunkX: Int,
+        chunkZ: Int,
+        kind: Int,
+        payload: ByteArray,
+    ) {
         try {
             val cv = ContentValues().apply {
                 put("world", worldKey)
                 put("dim", dimension)
                 put("cx", chunkX)
                 put("cz", chunkZ)
+                put("kind", kind)
                 put("payload", payload)
                 put("updated", System.currentTimeMillis())
             }
@@ -29,11 +39,12 @@ class MapStore(context: Context) {
         }
     }
 
-    fun loadChunks(worldKey: String, dimension: String): List<Pair<Long, ByteArray>> {
+    fun loadChunks(worldKey: String, dimension: String, kind: Int = Protocol.MAP_KIND_SURFACE): List<Pair<Long, ByteArray>> {
         val out = ArrayList<Pair<Long, ByteArray>>()
         try {
             helper.readableDatabase.query(
-                "chunks", arrayOf("cx", "cz", "payload"), "world = ? AND dim = ?", arrayOf(worldKey, dimension),
+                "chunks", arrayOf("cx", "cz", "payload"),
+                "world = ? AND dim = ? AND kind = ?", arrayOf(worldKey, dimension, kind.toString()),
                 null, null, "updated ASC",
             ).use { c ->
                 while (c.moveToNext()) {
@@ -103,12 +114,13 @@ class MapStore(context: Context) {
         helper.close()
     }
 
-    private class Helper(context: Context) : SQLiteOpenHelper(context, "mineside_map.db", null, 1) {
+    private class Helper(context: Context) : SQLiteOpenHelper(context, "mineside_map.db", null, 2) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE IF NOT EXISTS chunks (" +
                     "world TEXT NOT NULL, dim TEXT NOT NULL, cx INTEGER NOT NULL, cz INTEGER NOT NULL, " +
-                    "payload BLOB NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY (world, dim, cx, cz))",
+                    "kind INTEGER NOT NULL DEFAULT 0, payload BLOB NOT NULL, updated INTEGER NOT NULL, " +
+                    "PRIMARY KEY (world, dim, cx, cz, kind))",
             )
             db.execSQL(
                 "CREATE TABLE IF NOT EXISTS waypoints (" +
@@ -120,9 +132,28 @@ class MapStore(context: Context) {
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            db.execSQL("DROP TABLE IF EXISTS chunks")
-            db.execSQL("DROP TABLE IF EXISTS waypoints")
-            onCreate(db)
+            if (oldVersion < 2) {
+                // Migration v1 -> v2 : ajoute la colonne kind (surface/grotte) sans perdre les chunks ni les waypoints.
+                db.execSQL("ALTER TABLE chunks RENAME TO chunks_v1")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS chunks (" +
+                        "world TEXT NOT NULL, dim TEXT NOT NULL, cx INTEGER NOT NULL, cz INTEGER NOT NULL, " +
+                        "kind INTEGER NOT NULL DEFAULT 0, payload BLOB NOT NULL, updated INTEGER NOT NULL, " +
+                        "PRIMARY KEY (world, dim, cx, cz, kind))",
+                )
+                db.execSQL(
+                    "INSERT OR IGNORE INTO chunks (world, dim, cx, cz, kind, payload, updated) " +
+                        "SELECT world, dim, cx, cz, 0, payload, updated FROM chunks_v1",
+                )
+                db.execSQL("DROP TABLE IF EXISTS chunks_v1")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS waypoints (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT, world TEXT NOT NULL, dim TEXT NOT NULL, " +
+                        "x REAL NOT NULL, y REAL NOT NULL, z REAL NOT NULL, name TEXT NOT NULL, " +
+                        "color INTEGER NOT NULL, kind INTEGER NOT NULL, created INTEGER NOT NULL)",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS waypoints_world_dim ON waypoints (world, dim)")
+            }
         }
     }
 }

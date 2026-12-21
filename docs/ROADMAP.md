@@ -22,17 +22,19 @@ Objectif : voir l'état du joueur et l'inventaire sur le téléphone, en Wi-Fi *
   - CPU du mod mesuré : ≤ 1 ms/tick moyen sur le thread client (cible), 0 allocation de chunk ;
   - APK debug installé par `adb install`, jar dans le dossier `mods` de l'instance SKLauncher Fabric.
 
-## P2 — Carte, waypoints, monde (code écrit, tests + builds verts le 2026-12-21 ; validation matériel à faire)
-- **Mod** : `ChunkExtractor` (palette + 256 colonnes, 1 chunk/100 ms, chunks les plus proches d'abord), `MAP_CHUNK`/`CHUNK_UNLOAD`, abonnements (`SET_SUBSCRIPTIONS`, rayon effectif borné par la config), `REQUEST_SYNC` flag carte, backpressure (abandon des envois carte au-delà de 128 trames en file), `mapStreaming=1` par défaut, `seed` en fin de `WORLD_STATE`, stats carte dans `/mineside stats` — **fait**.
-- **Android** : rendu de carte (Canvas + bitmap 16×16 par chunk mis à l'échelle sans interpolation, zoom/pan, marqueur joueur orienté, ombrage relief), stockage persistant par monde/dimension en SQLite brut `mineside_map.db` (décision : pas de Room/KSP), waypoints (ajout par appui long ou « Waypoint ici », couleurs, centrage, suppression ; `kind=1` prêt pour les marqueurs de mort branchés sur `GAME_EVENT` en P3), vue monde (biome, heure, météo, difficulté, graine sur le tableau de bord + bandeau carte), onglet Carte, abonnement carte actif seulement quand l'onglet est visible — **fait**.
+## P2 — Carte, waypoints, monde, carte des grottes, temps réel, entités (code écrit, tests + builds verts le 2026-12-21 ; validation matériel à faire)
+- **Mod** : `ChunkExtractor` (palette + 256 colonnes, tranche surface ou tranche grotte au niveau Y du joueur avec flag `MAP_COL_CAVE`, 1 chunk/50 ms, chunks les plus proches d'abord puis re-vérification round-robin par empreinte FNV-1a 64 pour les constructions en temps réel), `MAP_CHUNK`/`CHUNK_UNLOAD` (avec `kind`), `ENTITIES` (`0x17` : joueurs, passifs, hostiles, objets, boss dans 64 blocs, ≤ 128, ~4 Hz), abonnements (`SET_SUBSCRIPTIONS` + `mapMode` + `entitiesEnabled`), `CAP_MAP_CAVE` + `CAP_ENTITIES` dans `HELLO_ACK`, `REQUEST_SYNC` flag carte, backpressure, `mapStreaming=1` par défaut, `seed` en fin de `WORLD_STATE`, stats carte dans `/mineside stats` — **fait**.
+- **Android** : rendu de carte (Canvas + bitmap 16×16 par chunk mis à l'échelle sans interpolation, zoom/pan, marqueur joueur orienté + cône de vision, ombrage relief, teinte « grotte » sombre + cavités éclaircies), stockage persistant par monde/dimension/mode en SQLite brut `mineside_map.db` v2 (table `chunks` PK `(world, dim, cx, cz, kind)`, migration v1→v2), waypoints (ajout par appui long ou « Waypoint ici », couleurs, centrage, suppression ; `kind=1` prêt pour les marqueurs de mort), entités affichées sur mini-carte et carte complète (couleur par catégorie, nom des joueurs), bascule Surface/Grotte et radar d'entités, indicateur LIVE + compteur de chunks, vue monde (biome, heure, météo, difficulté, graine), onglet Carte, abonnement carte actif seulement quand l'onglet est visible, **toutes les pages en style Minecraft** (police bitmap, panneaux/boutons/champs/dialogues MC, icônes générées pour 1686/1686 objets — bouclier, bannières, lits, têtes, etc. — dans l'inventaire et le HUD) — **fait**.
 - **Reste à valider sur matériel réel** :
   - [ ] carte explorée persistante après redémarrage de l'app et reconnexion ;
-  - [ ] chunk jamais renvoyé sans modification ; déplacement fluide sur 500+ chunks stockés ;
-  - [ ] extraction ≤ 1 chunk / 100 ms, pas de saccade perceptible dans Minecraft (frametime avant/après, `/mineside stats`) ;
+  - [ ] constructions visibles en temps réel (placement/casse d'un bloc reflété sur le téléphone) ;
+  - [ ] carte des grottes (tranche Y courante, changement de tranche) et radar d'entités (couleurs, ~4 Hz) ;
+  - [ ] déplacement fluide sur 500+ chunks stockés ;
+  - [ ] extraction ≤ 1 chunk / 50 ms en régime temps réel, pas de saccade perceptible dans Minecraft (frametime avant/après, `/mineside stats`) ;
   - [ ] Wi-Fi : débit carte mesuré et documenté.
 
-## P3 — Statistiques, recherche de minerais, outils
-- **Mod** : `GAME_EVENT` (blocs, morts, kills, dégâts, advancements), flags « minerai » dans les palettes, `/mineside stats` (octets, chunks, temps passé).
+## P3 — Statistiques, recherche de minerais, outils (prochaine étape)
+- **Mod** : `GAME_EVENT` (blocs, morts, kills, dégâts, advancements), flags « minerai » dans les palettes (déjà présents pour la teinte), `/mineside stats` (octets, chunks, temps passé).
 - **Android** :
   - statistiques de session (distance parcourue, blocs minés/posés, morts, kills, temps de jeu, XP/h) ; historique par session ;
   - index des minerais dans les chunks reçus + recherche du plus proche (filtres, distance, coordonnées) ;
@@ -47,7 +49,7 @@ Objectif : voir l'état du joueur et l'inventaire sur le téléphone, en Wi-Fi *
 - Documentation utilisateur (installation Fabric, APK, Wi-Fi, USB), licence MIT, dépôt GitHub public, release jar + APK.
 
 ## Plus tard (hors v1)
-- Mode grotte / couches verticales de la carte (volumes de sections, plus coûteux).
+- Couches verticales multiples de la carte des grottes (actuellement : une tranche horizontale au niveau Y du joueur).
 - Navigateur de recettes côté téléphone (type JEI déporté) à partir des données du client.
 - Inventaire des conteneurs ouverts (coffres, shulkers) avec consentement.
 - API de plugins/tuiles pour la communauté.

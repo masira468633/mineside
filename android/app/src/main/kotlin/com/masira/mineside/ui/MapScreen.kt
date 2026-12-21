@@ -7,12 +7,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,20 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,8 +31,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
@@ -55,10 +42,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -70,6 +54,13 @@ import com.masira.mineside.UiState
 import com.masira.mineside.map.ChunkTile
 import com.masira.mineside.map.MapUi
 import com.masira.mineside.map.Waypoint
+import com.masira.mineside.protocol.Protocol
+import com.masira.mineside.ui.mc.McButton
+import com.masira.mineside.ui.mc.McChip
+import com.masira.mineside.ui.mc.McColors
+import com.masira.mineside.ui.mc.McDialog
+import com.masira.mineside.ui.mc.McText
+import com.masira.mineside.ui.mc.McTextField
 import java.util.Locale
 import java.util.WeakHashMap
 import kotlin.math.abs
@@ -102,59 +93,109 @@ private data class MapCallbacks(
     val onLongPressWorld: (Double, Double) -> Unit,
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MapScreen(state: UiState, vm: MineSideViewModel) {
     val map by vm.mapState.collectAsStateWithLifecycle()
     val world = state.world
     val player = state.player
     val dimension = world?.dimension ?: map.dimension
+    val cave = map.mode == Protocol.MAP_KIND_CAVE
 
     var pxPerBlock by rememberSaveable(dimension) { mutableStateOf(2.5f) }
     var follow by rememberSaveable(dimension) { mutableStateOf(true) }
     var centerX by rememberSaveable(dimension) { mutableStateOf(0.0) }
     var centerZ by rememberSaveable(dimension) { mutableStateOf(0.0) }
+    var showGrid by rememberSaveable { mutableStateOf(false) }
     var pendingWp by remember { mutableStateOf<PendingWaypoint?>(null) }
-
-    LaunchedEffect(dimension) { follow = true }
 
     Column(
         Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
-        if (world != null) {
-            Spacer(Modifier.height(4.dp))
-            FlowRow(
+        // Barre supérieure style Minecraft : infos monde (défilantes) + bascules carte.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Chip(dimensionLabel(world.dimension))
-                Chip(prettifyId(world.biome))
-                Chip(weatherLabel(world.flags))
-                Chip("Difficulté : ${difficultyLabel(world.difficulty)}")
-                Chip(worldTimeLabel(world.dayTime))
-                if (world.seed != 0L) Chip("Graine ${world.seed}")
+                if (world != null) {
+                    McChip(dimensionLabel(world.dimension), McColors.Aqua)
+                    McChip(prettifyId(world.biome))
+                    McChip(weatherLabel(world.flags))
+                    McChip("Difficulte : ${difficultyLabel(world.difficulty)}")
+                    McChip(worldTimeLabel(world.dayTime))
+                    if (world.seed != 0L) McChip("Graine ${world.seed}")
+                    McChip("${map.chunks.size} chunks - ${map.live.size} live", McColors.TextDim)
+                }
             }
+            McButton(
+                text = if (cave) "GROTTE" else "SURFACE",
+                onClick = { vm.setMapMode(if (cave) Protocol.MAP_KIND_SURFACE else Protocol.MAP_KIND_CAVE) },
+                active = cave,
+                height = 22.dp,
+                fontPx = 1.1f,
+            )
+            McButton(
+                text = if (map.entitiesEnabled) "ENTITES: OUI" else "ENTITES: NON",
+                onClick = { vm.setEntitiesEnabled(!map.entitiesEnabled) },
+                active = map.entitiesEnabled,
+                height = 22.dp,
+                fontPx = 1.1f,
+            )
+            McButton(
+                text = if (showGrid) "GRILLE: OUI" else "GRILLE: NON",
+                onClick = { showGrid = !showGrid },
+                active = showGrid,
+                height = 22.dp,
+                fontPx = 1.1f,
+            )
         }
 
+        // Zone carte encadrée façon interface Minecraft.
         Box(
             Modifier
-                .padding(top = 8.dp)
+                .padding(top = 6.dp)
                 .weight(1f)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xFF0B0E14))
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp)),
+                .clipToBounds()
+                .background(Color(0xFF07090C)),
         ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val b = 2.dp.toPx()
+                drawRect(
+                    color = Color.Black,
+                    topLeft = Offset(b / 2f, b / 2f),
+                    size = Size(size.width - b, size.height - b),
+                    style = Stroke(b),
+                )
+                val i = b
+                val sw = 1.dp.toPx()
+                drawLine(Color(0xFF5E5E5E), Offset(i, i), Offset(size.width - i, i), sw)
+                drawLine(Color(0xFF5E5E5E), Offset(i, i), Offset(i, size.height - i), sw)
+                drawLine(Color(0xFF0A0A0A), Offset(i, size.height - i), Offset(size.width - i, size.height - i), sw)
+                drawLine(Color(0xFF0A0A0A), Offset(size.width - i, i), Offset(size.width - i, size.height - i), sw)
+            }
+
             MapCanvas(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(4.dp)
+                    .clipToBounds(),
                 map = map,
                 player = player,
                 follow = follow,
                 centerX = centerX,
                 centerZ = centerZ,
                 pxPerBlock = pxPerBlock,
+                showGrid = showGrid,
                 onViewport = { cx, cz, ppb, keepFollow ->
                     centerX = cx
                     centerZ = cz
@@ -167,74 +208,110 @@ fun MapScreen(state: UiState, vm: MineSideViewModel) {
                 },
             )
 
-            Surface(
-                color = Color(0xCC0B0F14),
-                shape = RoundedCornerShape(10.dp),
+            Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(10.dp),
+                    .padding(8.dp)
+                    .background(Color(0xCC000000))
+                    .border(1.dp, Color(0xFF3F3F3F))
+                    .padding(horizontal = 5.dp, vertical = 3.dp),
             ) {
-                Text(
-                    "${map.chunks.size} chunk(s) · ${map.live.size} en direct · x${String.format(Locale.ROOT, "%.1f", pxPerBlock)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.85f),
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                val modeLabel = if (cave) {
+                    "GROTTE" + (player?.let { " Y${it.y.toInt()}" } ?: "")
+                } else {
+                    "SURFACE"
+                }
+                McText(
+                    "$modeLabel - x${String.format(Locale.ROOT, "%.1f", pxPerBlock)}",
+                    px = 1.05f,
+                    color = if (cave) McColors.Yellow else McColors.Aqua,
                 )
             }
 
             if (map.chunks.isEmpty()) {
-                Text(
-                    "Carte en attente…\nLe PC envoie les chunks autour du joueur (1 toutes les 100 ms).\nAppui long sur la carte : ajouter un waypoint.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.6f),
-                    textAlign = TextAlign.Center,
+                Column(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .padding(24.dp),
-                )
+                        .background(Color(0xAA000000))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    McText(
+                        if (cave) "Carte des grottes en attente..." else "Carte en attente...",
+                        px = 1.5f,
+                        color = McColors.TextDim,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    McText(
+                        "Le PC envoie les chunks autour du joueur.",
+                        px = 1.1f,
+                        color = McColors.TextDim,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    McText(
+                        "Appui long sur la carte : ajouter un waypoint.",
+                        px = 1.1f,
+                        color = McColors.TextDim,
+                    )
+                }
             }
 
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalAlignment = Alignment.End,
             ) {
-                MapControlButton("+") { pxPerBlock = (pxPerBlock * 1.5f).coerceAtMost(MAX_PPB) }
-                MapControlButton("−") { pxPerBlock = (pxPerBlock / 1.5f).coerceAtLeast(MIN_PPB) }
-                MapControlButton("◎") { follow = true }
+                McButton("+", { pxPerBlock = (pxPerBlock * 1.5f).coerceAtMost(MAX_PPB) }, fontPx = 1.6f, height = 28.dp)
+                McButton("-", { pxPerBlock = (pxPerBlock / 1.5f).coerceAtLeast(MIN_PPB) }, fontPx = 1.6f, height = 28.dp)
+                McButton("RECENTRER", { follow = true }, fontPx = 1.0f, height = 24.dp)
+            }
+
+            if (player == null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp)
+                        .background(Color(0xCC000000))
+                        .padding(horizontal = 5.dp, vertical = 3.dp),
+                ) {
+                    McText("EN ATTENTE DE JEU...", px = 1.1f, color = McColors.TextDim)
+                }
             }
         }
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(top = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            OutlinedButton(
-                onClick = { follow = true },
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            ) { Text("Recentrer") }
-            Button(
-                onClick = {
-                    val p = player
-                    if (p != null) pendingWp = PendingWaypoint(p.x, p.y, p.z)
-                },
+            McButton(
+                text = "WAYPOINT ICI",
+                onClick = { player?.let { pendingWp = PendingWaypoint(it.x, it.y, it.z) } },
                 enabled = player != null,
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            ) { Text("Waypoint ici") }
+                height = 26.dp,
+                fontPx = 1.2f,
+            )
+            McButton(
+                text = if (cave) "MODE GROTTE" else "MODE SURFACE",
+                onClick = { vm.setMapMode(if (cave) Protocol.MAP_KIND_SURFACE else Protocol.MAP_KIND_CAVE) },
+                modifier = Modifier.weight(1f),
+                height = 26.dp,
+                fontPx = 1.2f,
+            )
         }
 
         if (map.waypoints.isNotEmpty()) {
             Column(
                 modifier = Modifier
-                    .padding(top = 8.dp)
+                    .padding(top = 6.dp)
                     .fillMaxWidth()
-                    .heightIn(max = 150.dp)
+                    .heightIn(max = 74.dp)
                     .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 map.waypoints.forEach { wp ->
                     WaypointRow(
@@ -251,7 +328,6 @@ fun MapScreen(state: UiState, vm: MineSideViewModel) {
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
     }
 
     pendingWp?.let { pw ->
@@ -270,23 +346,6 @@ fun MapScreen(state: UiState, vm: MineSideViewModel) {
 }
 
 @Composable
-private fun MapControlButton(label: String, onClick: () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shadowElevation = 2.dp,
-        shape = CircleShape,
-        modifier = Modifier
-            .size(42.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        }
-    }
-}
-
-@Composable
 private fun WaypointRow(
     wp: Waypoint,
     player: PlayerUi?,
@@ -297,41 +356,40 @@ private fun WaypointRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 1.dp),
+            .background(Color(0x99000000))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
-                .size(12.dp)
-                .clip(CircleShape)
-                .background(Color(wp.colorArgb)),
+                .size(11.dp)
+                .background(Color(wp.colorArgb))
+                .border(1.dp, Color.White.copy(alpha = 0.7f)),
         )
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(wp.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1)
-            val dist = if (player != null && wp.dimension == currentDim) {
-                val dx = wp.x - player.x
-                val dz = wp.z - player.z
-                " · ${oneDecimal(sqrt(dx * dx + dz * dz))} m"
-            } else {
-                ""
-            }
-            Text(
-                "X ${oneDecimal(wp.x)} · Y ${oneDecimal(wp.y)} · Z ${oneDecimal(wp.z)}$dist",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontFamily = FontFamily.Monospace,
-                maxLines = 1,
-            )
+        Spacer(Modifier.width(7.dp))
+        McText(
+            text = wp.name,
+            px = 1.2f,
+            color = McColors.Text,
+            modifier = Modifier.weight(1f),
+            maxWidthDp = 180f,
+        )
+        val dist = if (player != null && wp.dimension == currentDim) {
+            val dx = wp.x - player.x
+            val dz = wp.z - player.z
+            " - ${oneDecimal(sqrt(dx * dx + dz * dz))} m"
+        } else {
+            ""
         }
-        TextButton(
-            onClick = onCenter,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-        ) { Text("Centrer") }
-        TextButton(
-            onClick = onDelete,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-        ) { Text("✕", color = MaterialTheme.colorScheme.error) }
+        McText(
+            "X ${oneDecimal(wp.x)} Y ${oneDecimal(wp.y)} Z ${oneDecimal(wp.z)}$dist",
+            px = 1.0f,
+            color = McColors.TextDim,
+        )
+        Spacer(Modifier.width(6.dp))
+        McButton("CENTRER", onCenter, height = 20.dp, fontPx = 1.0f)
+        Spacer(Modifier.width(4.dp))
+        McButton("X", onDelete, height = 20.dp, fontPx = 1.0f)
     }
 }
 
@@ -346,58 +404,52 @@ private fun AddWaypointDialog(
 ) {
     var name by remember { mutableStateOf(initialName) }
     var color by remember { mutableStateOf(WAYPOINT_COLORS[0]) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Nouveau waypoint") },
-        text = {
-            Column {
-                Text(
-                    "X ${oneDecimal(x)} · Y ${oneDecimal(y)} · Z ${oneDecimal(z)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontFamily = FontFamily.Monospace,
+    McDialog(onDismiss = onDismiss, title = "NOUVEAU WAYPOINT", width = 400.dp) {
+        McText(
+            "X ${oneDecimal(x)} - Y ${oneDecimal(y)} - Z ${oneDecimal(z)}",
+            px = 1.1f,
+            color = McColors.TextDim,
+        )
+        Spacer(Modifier.height(6.dp))
+        McText("NOM", px = 1.1f, color = McColors.Yellow)
+        Spacer(Modifier.height(3.dp))
+        McTextField(
+            value = name,
+            onValueChange = { if (it.length <= 32) name = it },
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = "Nom du waypoint",
+            px = 1.5f,
+            capitalization = KeyboardCapitalization.Sentences,
+        )
+        Spacer(Modifier.height(8.dp))
+        McText("COULEUR", px = 1.1f, color = McColors.Yellow)
+        Spacer(Modifier.height(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            WAYPOINT_COLORS.forEach { c ->
+                val selected = c == color
+                Box(
+                    Modifier
+                        .size(28.dp)
+                        .background(Color(c))
+                        .border(if (selected) 3.dp else 1.dp, if (selected) Color.White else Color(0xFF555555))
+                        .clickable { color = c },
                 )
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { if (it.length <= 32) name = it },
-                    label = { Text("Nom") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                )
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    "Couleur",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    WAYPOINT_COLORS.forEach { c ->
-                        val selected = c == color
-                        Box(
-                            Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(Color(c))
-                                .border(
-                                    width = if (selected) 3.dp else 1.dp,
-                                    color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
-                                    shape = CircleShape,
-                                )
-                                .clickable { color = c },
-                        )
-                    }
-                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(name, color) }) { Text("Ajouter") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Annuler") }
-        },
-    )
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        ) {
+            McButton("ANNULER", onDismiss, height = 26.dp, fontPx = 1.2f)
+            McButton(
+                "AJOUTER",
+                { onConfirm(name.trim().ifBlank { initialName }, color) },
+                height = 26.dp,
+                fontPx = 1.2f,
+            )
+        }
+    }
 }
 
 private fun topYAt(map: MapUi, wx: Double, wz: Double, fallback: Double): Double {
@@ -417,6 +469,7 @@ private fun MapCanvas(
     centerX: Double,
     centerZ: Double,
     pxPerBlock: Float,
+    showGrid: Boolean,
     onViewport: (Double, Double, Float, Boolean) -> Unit,
     onLongPressWorld: (Double, Double) -> Unit,
     modifier: Modifier = Modifier,
@@ -510,7 +563,53 @@ private fun MapCanvas(
             }
         }
 
-        // 2) Waypoints.
+        // 1b) Grille des chunks (limites tous les 16 blocs).
+        if (showGrid) {
+            val gridColor = Color.White.copy(alpha = 0.18f)
+            val sw = 1.dp.toPx()
+            val startX = floor((cx - halfWBlocks) / 16.0).toInt() * 16
+            var wx = startX.toDouble()
+            while (wx <= cx + halfWBlocks) {
+                val sx = ((wx - cx) * ppb + w / 2.0).toFloat()
+                drawLine(gridColor, Offset(sx, 0f), Offset(sx, h), sw)
+                wx += 16.0
+            }
+            val startZ = floor((cz - halfHBlocks) / 16.0).toInt() * 16
+            var wz = startZ.toDouble()
+            while (wz <= cz + halfHBlocks) {
+                val sy = ((wz - cz) * ppb + h / 2.0).toFloat()
+                drawLine(gridColor, Offset(0f, sy), Offset(w, sy), sw)
+                wz += 16.0
+            }
+        }
+
+        // 2) Entités proches (radar) : points colorés par catégorie.
+        if (vp.map.entitiesEnabled) {
+            val baseR = 3.0.dp.toPx()
+            val outline = 1.3.dp.toPx()
+            labelPaint.textSize = 10.sp.toPx()
+            for (e in vp.map.entities) {
+                val sx = ((e.x - cx) * ppb + w / 2.0).toFloat()
+                val sy = ((e.z - cz) * ppb + h / 2.0).toFloat()
+                if (sx < -16f || sy < -16f || sx > w + 16f || sy > h + 16f) continue
+                val c = Offset(sx, sy)
+                val boss = e.flags and Protocol.ENTITY_BOSS != 0
+                val r = if (boss) baseR * 1.5f else baseR
+                drawCircle(Color.Black.copy(alpha = 0.65f), radius = r + outline, center = c)
+                drawCircle(Color(entityColor(e.flags)), radius = r, center = c)
+                if (boss) drawCircle(Color.White, radius = r, center = c, style = Stroke(1.2.dp.toPx()))
+                if (e.flags and Protocol.ENTITY_PLAYER != 0 && e.name.isNotBlank()) {
+                    drawContext.canvas.nativeCanvas.drawText(
+                        e.name.take(16),
+                        sx + r + 3.dp.toPx(),
+                        sy + 3.dp.toPx(),
+                        labelPaint,
+                    )
+                }
+            }
+        }
+
+        // 3) Waypoints.
         labelPaint.textSize = 12.sp.toPx()
         val wpRadius = 6.dp.toPx()
         for (wp in vp.map.waypoints) {
@@ -530,7 +629,7 @@ private fun MapCanvas(
             )
         }
 
-        // 3) Marqueur joueur orienté (lacet MC : 0 = sud +Z, 90 = ouest -X).
+        // 4) Marqueur joueur orienté (lacet MC : 0 = sud +Z, 90 = ouest -X).
         val p = vp.player
         if (p != null) {
             val sx = ((p.x - cx) * ppb + w / 2.0).toFloat()

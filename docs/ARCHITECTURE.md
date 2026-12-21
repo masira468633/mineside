@@ -42,30 +42,31 @@ Le PC **pousse** un flux d'état compact ; le téléphone **stocke, calcule et a
   - `StateSampler` : état joueur (position, regard, vie, faim, armure, XP, effets, drapeaux) et monde (dimension, biome, heure, météo, difficulté). Échantillonnage sur le thread client, sérialisation sur le worker.
   - `InventoryTracker` : inventaire complet au changement de monde/connexion, puis deltas par slot.
   - `EventTracker` : événements utiles aux stats (bloc cassé/posé, mort, entité tuée, dégâts, advancement, chat désactivé par défaut).
-  - `ChunkExtractor` : pour chaque chunk demandé (rayon autour du joueur, seulement si la carte est active), copie minimale des colonnes 16×16 : hauteur du bloc le plus haut non-air, bloc du dessus, biome, palette locale (id de bloc + couleur carte + drapeaux). Compression Deflate niveau 1. Jamais deux fois le même chunk sans modification.
+  - `GameCollector` / `ChunkExtractor` : pour chaque chunk demandé (rayon autour du joueur, seulement si la carte est active), copie minimale des colonnes 16×16 : bloc du dessus (ou au niveau Y du joueur en mode grotte, avec premier bloc plein en dessous et flag `MAP_COL_CAVE` pour une cavité ouverte), biome, palette locale (id de bloc + couleur carte + drapeaux). Compression Deflate niveau 1. Un chunk n'est renvoyé que si son empreinte FNV-1a 64 change (mise à jour temps réel des constructions par re-vérification round-robin). `GameCollector` produit aussi l'instantané `ENTITIES` (~4 Hz, ≤ 128 entités dans 64 blocs : joueurs, passifs, hostiles, objets, boss).
   - `LocalServer` : socket TCP dans TLS 1.3, port `27431` (configurable), authentification par appareil, envoi priorisé (état > événements > carte), backpressure.
   - `MineSideCommand` : `/mineside` (statut, port, appairage, appareils, stats de perf, rechargement config).
 - **Budgets à respecter et à mesurer** (objectifs, pas des promesses) :
   - Thread client : ≤ 1 ms de CPU par tick en moyenne pour le mod, aucune allocation évitable dans les chemins chauds.
-  - Thread worker unique ; file de chunks bornée (ex. 64) ; au plus 1 chunk converti par 100 ms ; si le téléphone n'absorbe pas, on jette les mises à jour carte (l'état n'est jamais bloqué).
+  - Thread worker unique ; file de chunks bornée (ex. 64) ; au plus 1 chunk converti par 50 ms (envoi initial puis re-vérification round-robin) ; si le téléphone n'absorbe pas, on jette les mises à jour carte (l'état n'est jamais bloqué).
   - Mémoire : < 15 Mo de tas supplémentaire en régime établi, zéro tampon non borné, zéro rendu.
   - Réseau : état ≤ 10 Hz et < 1 Ko/s en mouvement ; carte à la demande (~1–2 Ko par chunk compressé).
 - **Configuration** : `config/mineside.json` (actif, port, rayon carte, débit d'état, chat autorisé, appareils connus hachés). Créée au premier lancement.
 
 ## App Android
 
-- **Stack** : Kotlin, Jetpack Compose (Material 3), coroutines, SQLite brut (`MapStore`, sans Room/KSP pour l'instant). `minSdk 33` (Android 13+) → TLS 1.3 natif, pas de repli TLS 1.2 à gérer.
+- **Stack** : Kotlin, Jetpack Compose (Material 3 réduit à l'infrastructure de thème, toutes les UI en composants Minecraft maison : police bitmap, neuf-patchs, icônes d'objets), coroutines, SQLite brut (`MapStore`, sans Room/KSP pour l'instant). `minSdk 33` (Android 13+) → TLS 1.3 natif, pas de repli TLS 1.2 à gérer.
 - **Écrans** :
-  - Connexion : Wi-Fi (IP + port, découverte LAN optionnelle) / USB (bouton « Connecter en USB » → `127.0.0.1:27431`), appairage par code, état de connexion, RTT.
-  - Tableau de bord : grille de tuiles réordonnables et activables — Carte, Coordonnées, Joueur (vie/faim/armure/XP/effets), Monde (biome/heure/météo), Inventaire, Statistiques, Outils, Alertes.
-  - Carte : rendu 1 px/bloc au zoom 1, marqueur joueur orienté, waypoints et morts, zoom/pan, calques (minerais, biome, relief), recherche du minerai le plus proche **dans les chunks déjà reçus**.
-  - Inventaire : grille 9×4 + armure + main secondaire, recherche, durabilité, alertes de durabilité faible.
-  - Outils : convertisseur Overworld/Nether, calculateur d'enchantement, aide-mémoire craft/aliments, notes, chronomètre de session.
+  - Connexion : Wi-Fi (IP + port) / USB (`127.0.0.1:27431`), appairage par code, état de connexion, journal.
+  - Compagnon (écran principal paysage) : coordonnées, HUD vie/armure/faim agrandi, armure + main gauche avec durabilité, mini-carte carrée (entités, cône de vision, LIVE, modes Surface/Grotte), boutons CARTE / SAC / SYNC / QUITTER.
+  - Carte : rendu 1 px/bloc au zoom 1, marqueur joueur orienté, cône de vision, waypoints et morts, zoom/pan, grille, mode surface/grotte, radar d'entités, recherche du minerai le plus proche **dans les chunks déjà reçus** (P3).
+  - Inventaire : grille 9×4 + barre rapide + armure + main secondaire, détail objet, durabilité, alertes de durabilité faible (P3).
+  - Outils : convertisseur Overworld/Nether, calculateur d'enchantement, aide-mémoire craft/aliments, notes, chronomètre de session (P3).
 - **Stockage local** (par monde : hash stable du nom de monde/serveur + dimension) :
-  - `chunks(world_id, dim, cx, cz, data, updated_at)` — données de colonnes compactes ;
-  - `map_palette` / `ores(world_id, dim, block_id, x, y, z, cx, cz)` pour la recherche ;
-  - `waypoints`, `sessions`, `session_stats`, `settings`.
-- **Rendu de carte** : un bitmap 16×16 par chunk (LRU), couleurs de la palette envoyée par le PC, ombrage du relief calculé sur le téléphone à partir des hauteurs, compositions à 30 i/s max quand la carte est visible. Tout le reste (tri, index, calculs) hors thread principal.
+  - `chunks(world, dim, cx, cz, kind, payload, updated)` — données de colonnes compactes, `kind` 0 surface / 1 grotte (PK inclut `kind`, migration v1→v2) ;
+  - `waypoints` — waypoints et marqueurs de mort (`kind=1`) ;
+  - `map_palette` / `ores(world_id, dim, block_id, x, y, z, cx, cz)` pour la recherche (P3) ;
+  - `sessions`, `session_stats`, `settings` (P3/P4).
+- **Rendu de carte** : un bitmap 16×16 par chunk (LRU), couleurs de la palette envoyée par le PC, ombrage du relief calculé sur le téléphone (surface) ou teinte sombre + cavités éclaircies (grotte), compositions à 30 i/s max quand la carte est visible. Tout le reste (tri, index, calculs) hors thread principal.
 - **Écran / batterie** : `FLAG_KEEP_SCREEN_ON` uniquement sur les écrans actifs, thème sombre par défaut, pas de réveil en arrière-plan, débit d'état adapté (10 Hz en mouvement, 1 Hz à l'arrêt).
 
 ## Transport et sécurité

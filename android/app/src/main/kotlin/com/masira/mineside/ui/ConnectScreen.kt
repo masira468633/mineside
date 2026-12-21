@@ -11,21 +11,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,17 +23,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.masira.mineside.ConnectionStatus
 import com.masira.mineside.MineSideViewModel
 import com.masira.mineside.Transport
 import com.masira.mineside.UiState
 import com.masira.mineside.protocol.Protocol
+import com.masira.mineside.ui.mc.McBanner
+import com.masira.mineside.ui.mc.McButton
+import com.masira.mineside.ui.mc.McColors
+import com.masira.mineside.ui.mc.McIndeterminateBar
+import com.masira.mineside.ui.mc.McInfoRow
+import com.masira.mineside.ui.mc.McPanel
+import com.masira.mineside.ui.mc.McText
+import com.masira.mineside.ui.mc.McTextField
+import java.util.Locale
 
 @Composable
 fun ConnectScreen(state: UiState, vm: MineSideViewModel) {
@@ -52,7 +46,7 @@ fun ConnectScreen(state: UiState, vm: MineSideViewModel) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(McColors.Background)
             .systemBarsPadding()
             .imePadding(),
     ) {
@@ -60,201 +54,180 @@ fun ConnectScreen(state: UiState, vm: MineSideViewModel) {
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // En-tête
-            Column(modifier = Modifier.padding(top = 8.dp)) {
-                Text(
-                    "MineSide",
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    "Écran secondaire Minecraft · 100 % local",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            Column(modifier = Modifier.padding(top = 2.dp)) {
+                McText("MINESIDE", px = 3.0f, color = McColors.Gold)
+                McText("Écran secondaire Minecraft - 100 % local", px = 1.25f, color = McColors.TextDim)
             }
 
-            // Liaison
-            SectionCard("Liaison") {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            McPanel(title = "LIAISON", modifier = Modifier.fillMaxWidth(), titlePx = 1.5f) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Transport.entries.forEach { t ->
                         val selected = state.transport == t
-                        val modifier = Modifier.weight(1f)
-                        if (selected) {
-                            Button(
-                                onClick = { vm.setTransport(t) },
-                                enabled = state.status == ConnectionStatus.DISCONNECTED,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = modifier,
-                            ) { Text(t.label) }
-                        } else {
-                            OutlinedButton(
-                                onClick = { vm.setTransport(t) },
-                                enabled = state.status == ConnectionStatus.DISCONNECTED,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = modifier,
-                            ) { Text(t.label) }
-                        }
+                        McButton(
+                            text = t.label.uppercase(Locale.ROOT),
+                            onClick = { vm.setTransport(t) },
+                            enabled = state.status == ConnectionStatus.DISCONNECTED,
+                            active = selected,
+                            modifier = Modifier.weight(1f),
+                            height = 28.dp,
+                            fontPx = 1.35f,
+                        )
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(8.dp))
 
                 if (state.transport == Transport.USB) {
-                    Text(
+                    McText(
                         "Liaison par câble USB (adb reverse) : le téléphone joint le PC via 127.0.0.1:${Protocol.DEFAULT_PORT}, sans passer par le Wi-Fi.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        px = 1.15f,
+                        color = McColors.TextDim,
+                        maxWidthDp = 720f,
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "1. Débogage USB activé, téléphone branché au PC\n2. Sur le PC : lance tools\\usb-connect.ps1\n3. Minecraft lancé avec le mod MineSide",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        lineHeight = 19.sp,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    InfoRow("Adresse", "127.0.0.1:${Protocol.DEFAULT_PORT}", mono = true)
+                    Spacer(Modifier.height(4.dp))
+                    McText("1. Débogage USB activé, téléphone branché au PC", px = 1.2f)
+                    McText("2. Sur le PC : lance tools\\usb-connect.ps1", px = 1.2f)
+                    McText("3. Minecraft lancé avec le mod MineSide", px = 1.2f)
+                    Spacer(Modifier.height(4.dp))
+                    McInfoRow("ADRESSE", "127.0.0.1:${Protocol.DEFAULT_PORT}")
                 } else {
                     val wifiOk = remember(state.transport) { vm.wifiConnected() }
-                    OutlinedTextField(
+                    McText("ADRESSE IP DU PC", px = 1.1f, color = McColors.Yellow)
+                    Spacer(Modifier.height(3.dp))
+                    McTextField(
                         value = state.host,
                         onValueChange = vm::setHost,
-                        label = { Text("Adresse IP du PC") },
-                        placeholder = { Text("192.168.1.20") },
-                        singleLine = true,
-                        enabled = state.status == ConnectionStatus.DISCONNECTED,
-                        shape = RoundedCornerShape(12.dp),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                         modifier = Modifier.fillMaxWidth(),
+                        placeholder = "192.168.1.20",
+                        enabled = state.status == ConnectionStatus.DISCONNECTED,
+                        px = 1.5f,
+                        keyboardType = KeyboardType.Uri,
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
+                    Spacer(Modifier.height(4.dp))
+                    McText(
                         "Même réseau Wi-Fi que le PC. L'adresse s'affiche dans Minecraft avec /mineside status.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        px = 1.15f,
+                        color = McColors.TextDim,
+                        maxWidthDp = 720f,
                     )
                     if (!wifiOk) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
+                        Spacer(Modifier.height(3.dp))
+                        McText(
                             "Wi-Fi inactif sur ce téléphone : active-le ou utilise la liaison USB.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.tertiary,
+                            px = 1.15f,
+                            color = McColors.Yellow,
+                            maxWidthDp = 720f,
                         )
                     }
                 }
 
-                Spacer(Modifier.height(10.dp))
-                InfoRow(
-                    "Appareil",
+                Spacer(Modifier.height(6.dp))
+                McInfoRow(
+                    "APPAREIL",
                     if (state.paired) "${state.deviceName} (appairé)" else "${state.deviceName} (non appairé)",
                 )
             }
 
-            // Messages
-            state.error?.let { Banner(it, error = true) }
-            state.notice?.let { Banner(it, error = false) }
+            state.error?.let { McBanner(it, error = true) }
+            state.notice?.let { McBanner(it, error = false) }
 
-            // Zone d'action selon l'état
             when (state.status) {
                 ConnectionStatus.CONNECTING -> {
-                    SectionCard {
+                    McPanel(modifier = Modifier.fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
-                            Spacer(Modifier.width(14.dp))
-                            Text("Connexion au PC…", style = MaterialTheme.typography.bodyMedium)
+                            McIndeterminateBar(Modifier.width(180.dp), height = 8.dp)
+                            Spacer(Modifier.width(10.dp))
+                            McText("CONNEXION AU PC...", px = 1.45f)
                         }
                         Spacer(Modifier.height(8.dp))
-                        TextButton(onClick = vm::disconnect) { Text("Annuler") }
+                        McButton("ANNULER", vm::disconnect, height = 26.dp, fontPx = 1.2f)
                     }
                 }
 
                 ConnectionStatus.AWAITING_PAIR_CODE -> {
-                    SectionCard("Appairage") {
-                        Text(
+                    McPanel(title = "APPAIRAGE", modifier = Modifier.fillMaxWidth(), titlePx = 1.5f) {
+                        McText(
                             "Sur le PC, dans Minecraft, tape /mineside pair. Recopie ici le code à 6 chiffres affiché dans le chat (valable 2 minutes).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            px = 1.2f,
+                            color = McColors.TextDim,
+                            maxWidthDp = 720f,
                         )
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedTextField(
+                        Spacer(Modifier.height(6.dp))
+                        McTextField(
                             value = pairCode,
                             onValueChange = { raw -> pairCode = raw.filter { it.isDigit() }.take(6) },
-                            label = { Text("Code d'appairage") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            textStyle = MaterialTheme.typography.headlineSmall.copy(
-                                textAlign = TextAlign.Center,
-                                letterSpacing = 10.sp,
-                                fontFamily = FontFamily.Monospace,
-                            ),
                             modifier = Modifier.fillMaxWidth(),
+                            placeholder = "000000",
+                            center = true,
+                            px = 2.6f,
+                            keyboardType = KeyboardType.Number,
                         )
-                        Spacer(Modifier.height(12.dp))
-                        Button(
-                            onClick = { vm.submitPairCode(pairCode) },
-                            enabled = pairCode.length == 6,
-                            shape = RoundedCornerShape(12.dp),
+                        Spacer(Modifier.height(8.dp))
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Appairer cet appareil") }
-                        Spacer(Modifier.height(4.dp))
-                        TextButton(
-                            onClick = { pairCode = ""; vm.cancelPairing() },
-                            modifier = Modifier.align(Alignment.CenterHorizontally),
-                        ) { Text("Annuler") }
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            McButton(
+                                text = "APPAIRER CET APPAREIL",
+                                onClick = { vm.submitPairCode(pairCode) },
+                                enabled = pairCode.length == 6,
+                                modifier = Modifier.weight(1f),
+                                height = 30.dp,
+                                fontPx = 1.4f,
+                            )
+                            McButton(
+                                text = "ANNULER",
+                                onClick = {
+                                    pairCode = ""
+                                    vm.cancelPairing()
+                                },
+                                height = 30.dp,
+                                fontPx = 1.2f,
+                            )
+                        }
                     }
                 }
 
                 ConnectionStatus.DISCONNECTED, ConnectionStatus.CONNECTED -> {
-                    Button(
+                    McButton(
+                        text = "SE CONNECTER",
                         onClick = vm::connect,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp),
-                    ) {
-                        Text("Se connecter", style = MaterialTheme.typography.titleMedium)
-                    }
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 34.dp,
+                        fontPx = 1.7f,
+                    )
                 }
             }
 
-            // Options appairage
             if (state.paired && state.status == ConnectionStatus.DISCONNECTED) {
-                OutlinedButton(
+                McButton(
+                    text = "OUBLIER CET APPAREIL",
                     onClick = vm::forgetPairing,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Oublier cet appareil") }
+                    height = 26.dp,
+                    fontPx = 1.2f,
+                )
             }
 
-            // Journal
             if (state.logs.isNotEmpty()) {
-                SectionCard("Journal") {
+                McPanel(title = "JOURNAL", modifier = Modifier.fillMaxWidth(), titlePx = 1.35f) {
                     state.logs.takeLast(8).reversed().forEach { line ->
-                        Text(
-                            line,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 2.dp),
-                        )
+                        McText(line, px = 1.0f, color = McColors.TextDim)
                     }
                 }
             }
 
-            Text(
+            McText(
                 "Aucun compte, aucun serveur externe, aucune télémétrie. Certificat TLS épinglé sur cet appareil.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 12.dp),
+                px = 1.0f,
+                color = McColors.TextDim,
+                maxWidthDp = 720f,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
             )
         }
     }

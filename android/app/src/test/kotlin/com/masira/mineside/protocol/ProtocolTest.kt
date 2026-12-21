@@ -143,7 +143,7 @@ class ProtocolTest {
         assertEquals(mapChunk.biomeIndex(5), decodedChunk.biomeIndex(5))
         assertEquals(mapChunk.colFlags(5), decodedChunk.colFlags(5))
 
-        val unload = Messages.ChunkUnload("minecraft:the_nether", 5, -6)
+        val unload = Messages.ChunkUnload("minecraft:the_nether", 5, -6, Protocol.MAP_KIND_CAVE)
         assertEquals(unload, roundTrip(encode { unload.encode(it) }, Messages.ChunkUnload::decode))
 
         val effects = listOf(
@@ -182,8 +182,17 @@ class ProtocolTest {
         val delta = Messages.InventorySlot(3, changed)
         assertEquals(delta, roundTrip(encode { delta.encode(it) }, Messages.InventorySlot::decode))
 
-        val sub = Messages.Subscriptions(true, 8, 10, false, true)
+        val sub = Messages.Subscriptions(true, 8, 10, false, true, Protocol.MAP_KIND_CAVE, true)
         assertEquals(sub, roundTrip(encode { sub.encode(it) }, Messages.Subscriptions::decode))
+
+        val entities = Messages.Entities(
+            "minecraft:overworld",
+            listOf(
+                Messages.EntityEntry(42, 12.5, 64.0, -3.25, "minecraft:zombie", Protocol.ENTITY_HOSTILE, ""),
+                Messages.EntityEntry(7, 1.0, 70.0, 2.0, "minecraft:player", Protocol.ENTITY_PLAYER, "Alex"),
+            ),
+        )
+        assertEquals(entities, roundTrip(encode { entities.encode(it) }, Messages.Entities::decode))
 
         val req = Messages.RequestSync(Protocol.SYNC_WORLD or Protocol.SYNC_INVENTORY)
         assertEquals(req, roundTrip(encode { req.encode(it) }, Messages.RequestSync::decode))
@@ -222,7 +231,7 @@ class ProtocolTest {
         )
 
         val unload = Messages.ChunkUnload("minecraft:overworld", 1, -2)
-        assertEquals("00136d696e6563726166743a6f766572776f726c6400000001fffffffe", FrameCodec.hex(encode { unload.encode(it) }))
+        assertEquals("00136d696e6563726166743a6f766572776f726c6400000001fffffffe00", FrameCodec.hex(encode { unload.encode(it) }))
     }
 
     @Test

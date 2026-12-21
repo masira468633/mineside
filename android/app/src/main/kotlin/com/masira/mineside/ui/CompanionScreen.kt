@@ -3,7 +3,6 @@ package com.masira.mineside.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
@@ -32,13 +32,10 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.masira.mineside.MineSideViewModel
 import com.masira.mineside.PlayerUi
@@ -47,6 +44,7 @@ import com.masira.mineside.WorldUi
 import com.masira.mineside.map.ChunkTile
 import com.masira.mineside.map.MapUi
 import com.masira.mineside.protocol.Messages
+import com.masira.mineside.protocol.Protocol
 import com.masira.mineside.ui.mc.DurabilityBar
 import com.masira.mineside.ui.mc.ItemIcon
 import com.masira.mineside.ui.mc.McAssets
@@ -68,7 +66,7 @@ private const val SLOT_CHEST = 38
 private const val SLOT_HEAD = 39
 private const val SLOT_OFFHAND = 40
 
-/** Écran compagnon paysage : coordonnées + armure + main gauche à gauche, mini-carte carrée à droite. */
+/** Écran compagnon paysage : coordonnées + HUD + armure + main gauche à gauche, mini-carte carrée à droite. */
 @Composable
 fun CompanionScreen(
     state: UiState,
@@ -98,14 +96,14 @@ fun CompanionScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 CoordinatesPanel(player, world)
                 HudPanel(player)
                 ArmorPanel(slots, player?.armor ?: 0)
                 OffhandPanel(slots)
             }
-            MinimapPanel(map, player, onOpenMap, Modifier.fillMaxHeight().aspectRatio(1f))
+            MinimapPanel(map, player, vm, onOpenMap, Modifier.fillMaxHeight().aspectRatio(1f))
         }
     }
 }
@@ -120,27 +118,27 @@ private fun CompanionHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(26.dp),
+            .height(28.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        McText("MINESIDE", px = 1.9f, color = McColors.Gold)
+        McText("MINESIDE", px = 2.0f, color = McColors.Gold)
         Spacer(Modifier.width(10.dp))
-        Box(Modifier.size(6.dp).background(McColors.Green))
-        Spacer(Modifier.width(4.dp))
-        McText("EN LIGNE", px = 1.25f, color = McColors.Green)
+        Box(Modifier.size(7.dp).background(McColors.Green))
+        Spacer(Modifier.width(5.dp))
+        McText("EN LIGNE", px = 1.3f, color = McColors.Green)
         val info = buildString {
             append(" - ").append(state.transport.label.uppercase(Locale.ROOT))
             state.rttMs?.let { append(" - ").append(it).append(" MS") }
         }
-        McText(info, px = 1.25f, color = McColors.TextDim)
+        McText(info, px = 1.3f, color = McColors.TextDim)
         Spacer(Modifier.weight(1f))
-        McButton("CARTE", onOpenMap)
+        McButton("CARTE", onOpenMap, height = 26.dp)
         Spacer(Modifier.width(5.dp))
-        McButton("SAC", onOpenInventory)
+        McButton("SAC", onOpenInventory, height = 26.dp)
         Spacer(Modifier.width(5.dp))
-        McButton("SYNC", vm::requestSync)
+        McButton("SYNC", vm::requestSync, height = 26.dp)
         Spacer(Modifier.width(5.dp))
-        McButton("QUITTER", vm::disconnect)
+        McButton("QUITTER", vm::disconnect, height = 26.dp)
     }
 }
 
@@ -149,19 +147,20 @@ private fun CoordinatesPanel(player: PlayerUi?, world: WorldUi?) {
     McPanel(
         title = "COORDONNEES",
         modifier = Modifier.fillMaxWidth(),
-        padding = 6.dp,
+        padding = 8.dp,
+        titlePx = 1.45f,
         titleRight = {
             if (player != null) {
-                McText("FACE ${directionLabel(player.yaw).uppercase(Locale.ROOT)}", px = 1.1f, color = McColors.TextDim)
+                McText("FACE ${directionLabel(player.yaw).uppercase(Locale.ROOT)}", px = 1.2f, color = McColors.TextDim)
             }
         },
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CoordBox("X", player?.let { oneDecimal(it.x) } ?: "-", Modifier.weight(1f))
             CoordBox("Y", player?.let { oneDecimal(it.y) } ?: "-", Modifier.weight(1f))
             CoordBox("Z", player?.let { oneDecimal(it.z) } ?: "-", Modifier.weight(1f))
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(5.dp))
         val info = if (world == null) {
             "En attente du monde..."
         } else {
@@ -173,7 +172,7 @@ private fun CoordinatesPanel(player: PlayerUi?, world: WorldUi?) {
                 append(" - ").append(difficultyLabel(world.difficulty))
             }
         }
-        McText(info, px = 1.05f, color = McColors.TextDim, maxWidthDp = 460f)
+        McText(info, px = 1.2f, color = McColors.TextDim, maxWidthDp = 520f)
     }
 }
 
@@ -182,32 +181,59 @@ private fun CoordBox(label: String, value: String, modifier: Modifier = Modifier
     Column(
         modifier = modifier
             .background(Color(0x66000000))
-            .padding(horizontal = 6.dp, vertical = 3.dp),
+            .padding(horizontal = 7.dp, vertical = 4.dp),
     ) {
-        McText(label, px = 1.05f, color = McColors.Yellow)
-        McText(value, px = 1.75f, color = McColors.Text)
+        McText(label, px = 1.15f, color = McColors.Yellow)
+        McText(value, px = 2.0f, color = McColors.Text)
     }
 }
 
 @Composable
 private fun HudPanel(player: PlayerUi?) {
-    McPanel(modifier = Modifier.fillMaxWidth(), padding = 5.dp) {
+    McPanel(modifier = Modifier.fillMaxWidth(), padding = 8.dp) {
         if (player == null) {
-            McText("EN ATTENTE DE JEU...", px = 1.2f, color = McColors.TextDim)
+            McText("EN ATTENTE DE JEU...", px = 1.35f, color = McColors.TextDim)
         } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                HudGroup("heart", player.health.roundToInt().coerceIn(0, 20))
-                Spacer(Modifier.width(8.dp))
-                HudGroup("armor", player.armor.coerceIn(0, 20))
-                Spacer(Modifier.width(8.dp))
-                HudGroup("food", player.food.coerceIn(0, 20))
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                val health = player.health.roundToInt().coerceIn(0, 20)
+                val absorption = player.absorption.roundToInt()
+                HudRow(
+                    kind = "armor",
+                    units = player.armor.coerceIn(0, 20),
+                    label = "ARMURE",
+                    value = "${player.armor.coerceIn(0, 20)}/20",
+                    color = McColors.Text,
+                )
+                HudRow(
+                    kind = "heart",
+                    units = health,
+                    label = "VIE",
+                    value = if (absorption > 0) "$health/${player.maxHealth.roundToInt()} (+$absorption)" else "$health/${player.maxHealth.roundToInt()}",
+                    color = McColors.Red,
+                )
+                HudRow(
+                    kind = "food",
+                    units = player.food.coerceIn(0, 20),
+                    label = "FAIM",
+                    value = "${player.food.coerceIn(0, 20)}/20",
+                    color = McColors.Gold,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun HudGroup(kind: String, units: Int, iconSize: Dp = 10.dp) {
+private fun HudRow(kind: String, units: Int, label: String, value: String, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        HudGroup(kind, units, iconSize = 15.dp)
+        Spacer(Modifier.width(8.dp))
+        McText("$label $value", px = 1.2f, color = color)
+    }
+}
+
+@Composable
+private fun HudGroup(kind: String, units: Int, iconSize: Dp = 15.dp) {
     val full = remember(kind) { McAssets.gui("${kind}_full") } ?: return
     val half = remember(kind) { McAssets.gui("${kind}_half") } ?: full
     val empty = remember(kind) { McAssets.gui("${kind}_empty") } ?: return
@@ -237,7 +263,8 @@ private fun ArmorPanel(slots: List<Messages.Slot>?, armorPoints: Int) {
     McPanel(
         title = "ARMURE",
         modifier = Modifier.fillMaxWidth(),
-        padding = 6.dp,
+        padding = 8.dp,
+        titlePx = 1.45f,
         titleRight = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val armorIcon = remember { McAssets.gui("armor_full") }
@@ -245,21 +272,21 @@ private fun ArmorPanel(slots: List<Messages.Slot>?, armorPoints: Int) {
                     Image(
                         bitmap = armorIcon.asImageBitmap(),
                         contentDescription = null,
-                        modifier = Modifier.size(10.dp),
+                        modifier = Modifier.size(14.dp),
                         filterQuality = FilterQuality.None,
                     )
-                    Spacer(Modifier.width(3.dp))
+                    Spacer(Modifier.width(4.dp))
                 }
-                McText("$armorPoints POINTS", px = 1.1f, color = McColors.Text)
+                McText("$armorPoints POINTS", px = 1.25f, color = McColors.Text)
             }
         },
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ArmorCell(slots?.getOrNull(SLOT_HEAD), "TETE", Modifier.weight(1f))
             ArmorCell(slots?.getOrNull(SLOT_CHEST), "TORSE", Modifier.weight(1f))
         }
-        Spacer(Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ArmorCell(slots?.getOrNull(SLOT_LEGS), "JAMBES", Modifier.weight(1f))
             ArmorCell(slots?.getOrNull(SLOT_FEET), "PIEDS", Modifier.weight(1f))
         }
@@ -270,21 +297,21 @@ private fun ArmorPanel(slots: List<Messages.Slot>?, armorPoints: Int) {
 private fun ArmorCell(slot: Messages.Slot?, label: String, modifier: Modifier = Modifier) {
     val empty = slot == null || slot.empty
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        McSlot(size = 34.dp) {
-            if (!empty && slot != null) ItemIcon(slot.itemId, 28.dp)
+        McSlot(size = 42.dp) {
+            if (!empty && slot != null) ItemIcon(slot.itemId, 34.dp)
         }
-        Spacer(Modifier.width(5.dp))
+        Spacer(Modifier.width(6.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                McText(label, px = 0.95f, color = McColors.Yellow)
-                Spacer(Modifier.width(4.dp))
+                McText(label, px = 1.05f, color = McColors.Yellow)
+                Spacer(Modifier.width(5.dp))
                 McText(
                     text = if (empty || slot == null) "VIDE" else itemDisplayName(slot),
-                    px = 1.12f,
+                    px = 1.28f,
                     color = if (empty) McColors.TextDim else McColors.Text,
                 )
             }
-            Spacer(Modifier.height(2.dp))
+            Spacer(Modifier.height(3.dp))
             SlotDurabilityRow(slot, empty)
         }
     }
@@ -294,28 +321,28 @@ private fun ArmorCell(slot: Messages.Slot?, label: String, modifier: Modifier = 
 private fun OffhandPanel(slots: List<Messages.Slot>?) {
     val slot = slots?.getOrNull(SLOT_OFFHAND)
     val empty = slot == null || slot.empty
-    McPanel(title = "MAIN GAUCHE", modifier = Modifier.fillMaxWidth(), padding = 6.dp) {
+    McPanel(title = "MAIN GAUCHE", modifier = Modifier.fillMaxWidth(), padding = 8.dp, titlePx = 1.45f) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            McSlot(size = 34.dp) {
-                if (!empty && slot != null) ItemIcon(slot.itemId, 28.dp)
+            McSlot(size = 42.dp) {
+                if (!empty && slot != null) ItemIcon(slot.itemId, 34.dp)
             }
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     McText(
                         text = if (empty || slot == null) "VIDE" else itemDisplayName(slot),
-                        px = 1.25f,
+                        px = 1.5f,
                         color = if (empty) McColors.TextDim else McColors.Text,
-                        maxWidthDp = 250f,
+                        maxWidthDp = 300f,
                     )
                     if (!empty && slot != null && slot.count > 1) {
-                        Spacer(Modifier.width(5.dp))
-                        McText("x${slot.count}", px = 1.1f, color = McColors.Yellow)
+                        Spacer(Modifier.width(6.dp))
+                        McText("x${slot.count}", px = 1.25f, color = McColors.Yellow)
                     }
                 }
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(4.dp))
                 if (empty) {
-                    McText("Rien dans la main gauche", px = 1.05f, color = McColors.TextDim)
+                    McText("Rien dans la main gauche", px = 1.2f, color = McColors.TextDim)
                 } else {
                     SlotDurabilityRow(slot, false, Modifier.fillMaxWidth())
                 }
@@ -324,6 +351,7 @@ private fun OffhandPanel(slots: List<Messages.Slot>?) {
     }
 }
 
+@Composable
 private fun itemDisplayName(slot: Messages.Slot): String {
     val custom = slot.customName
     return if (slot.hasCustomName && custom.isNotBlank()) custom else McAssets.itemName(slot.itemId)
@@ -336,7 +364,7 @@ private fun SlotDurabilityRow(
     modifier: Modifier = Modifier,
 ) {
     if (empty || slot == null) {
-        McText("-", px = 1.05f, color = McColors.TextDim, modifier = modifier)
+        McText("-", px = 1.2f, color = McColors.TextDim, modifier = modifier)
         return
     }
     val max = slot.maxDamage
@@ -349,14 +377,14 @@ private fun SlotDurabilityRow(
             else -> McColors.Red
         }
         Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            DurabilityBar(frac, Modifier.weight(1f), height = 5.dp)
-            Spacer(Modifier.width(5.dp))
-            McText("$remaining/$max", px = 1.02f, color = color)
+            DurabilityBar(frac, Modifier.weight(1f), height = 6.dp)
+            Spacer(Modifier.width(6.dp))
+            McText("$remaining/$max", px = 1.15f, color = color)
         }
     } else if (slot.count > 1) {
-        McText("x${slot.count}", px = 1.05f, color = McColors.TextDim, modifier = modifier)
+        McText("x${slot.count}", px = 1.2f, color = McColors.TextDim, modifier = modifier)
     } else {
-        McText("-", px = 1.05f, color = McColors.TextDim, modifier = modifier)
+        McText("-", px = 1.2f, color = McColors.TextDim, modifier = modifier)
     }
 }
 
@@ -364,9 +392,11 @@ private fun SlotDurabilityRow(
 private fun MinimapPanel(
     map: MapUi,
     player: PlayerUi?,
+    vm: MineSideViewModel,
     onOpen: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val cave = map.mode == Protocol.MAP_KIND_CAVE
     Box(
         modifier = modifier
             .clipToBounds()
@@ -379,7 +409,7 @@ private fun MinimapPanel(
             drawRect(
                 color = Color.Black,
                 topLeft = Offset(b / 2f, b / 2f),
-                size = androidx.compose.ui.geometry.Size(size.width - b, size.height - b),
+                size = Size(size.width - b, size.height - b),
                 style = Stroke(b),
             )
             val i = b
@@ -398,6 +428,44 @@ private fun MinimapPanel(
                 .padding(4.dp)
                 .clipToBounds(),
         )
+
+        // Mode de carte : clic pour basculer surface <-> grotte.
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 7.dp, top = 7.dp)
+                .background(Color(0xAA000000))
+                .clickable {
+                    vm.setMapMode(if (cave) Protocol.MAP_KIND_SURFACE else Protocol.MAP_KIND_CAVE)
+                }
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+        ) {
+            val label = if (cave) {
+                "GROTTE" + (player?.let { " Y${it.y.roundToInt()}" } ?: "")
+            } else {
+                "SURFACE"
+            }
+            McText(label, px = 1.05f, color = if (cave) McColors.Yellow else McColors.Aqua)
+        }
+
+        // Indicateur direct + nombre d'entités.
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(end = 7.dp, top = 7.dp)
+                .background(Color(0xAA000000))
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+        ) {
+            val status = buildString {
+                if (map.live.isNotEmpty()) append("LIVE ")
+                if (map.entitiesEnabled) append("E:").append(map.entities.size)
+            }
+            McText(
+                status.trim(),
+                px = 1.0f,
+                color = if (map.live.isNotEmpty()) McColors.Green else McColors.TextDim,
+            )
+        }
 
         Box(
             modifier = Modifier
@@ -425,7 +493,7 @@ private fun MinimapPanel(
                     .background(Color(0xBB000000))
                     .padding(horizontal = 8.dp, vertical = 5.dp),
             ) {
-                McText("CARTE EN ATTENTE...", px = 1.3f, color = McColors.TextDim)
+                McText(if (cave) "GROTTE EN ATTENTE..." else "CARTE EN ATTENTE...", px = 1.3f, color = McColors.TextDim)
             }
         }
 
@@ -478,6 +546,23 @@ private fun MinimapCanvas(map: MapUi, player: PlayerUi?, modifier: Modifier = Mo
             }
         }
 
+        // Entités proches : points colorés par catégorie (boss plus gros et cerclé de blanc).
+        if (map.entitiesEnabled) {
+            val baseR = 1.9.dp.toPx()
+            val outline = 1.2.dp.toPx()
+            for (e in map.entities) {
+                val sx = ((e.x - cx) * ppb + w / 2.0).toFloat()
+                val sy = ((e.z - cz) * ppb + h / 2.0).toFloat()
+                if (sx < -8f || sy < -8f || sx > w + 8f || sy > h + 8f) continue
+                val c = Offset(sx, sy)
+                val boss = e.flags and Protocol.ENTITY_BOSS != 0
+                val r = if (boss) baseR * 1.5f else baseR
+                drawCircle(Color.Black.copy(alpha = 0.65f), radius = r + outline, center = c)
+                drawCircle(Color(entityColor(e.flags)), radius = r, center = c)
+                if (boss) drawCircle(Color.White, radius = r, center = c, style = Stroke(1.dp.toPx()))
+            }
+        }
+
         val dotR = 3.2.dp.toPx()
         for (wp in map.waypoints) {
             if (wp.dimension != map.dimension) continue
@@ -490,15 +575,28 @@ private fun MinimapCanvas(map: MapUi, player: PlayerUi?, modifier: Modifier = Mo
             drawCircle(Color.White, radius = dotR, center = c, style = Stroke(1.dp.toPx()))
         }
 
-        // Marqueur joueur orienté (lacet MC : 0 = sud +Z, 90 = ouest -X).
+        // Cône de vision (direction du regard).
         val yawRad = Math.toRadians(p.yaw.toDouble())
         val dx = -sin(yawRad)
         val dz = cos(yawRad)
         val px = -dz
         val pz = dx
-        val s = 5.5.dp.toPx()
         val sx = w / 2f
         val sy = h / 2f
+        val coneLen = 26.dp.toPx()
+        val spread = 0.55
+        val a1 = yawRad + spread
+        val a2 = yawRad - spread
+        val cone = Path().apply {
+            moveTo(sx, sy)
+            lineTo((sx + (-sin(a1) * coneLen)).toFloat(), (sy + (cos(a1) * coneLen)).toFloat())
+            lineTo((sx + (-sin(a2) * coneLen)).toFloat(), (sy + (cos(a2) * coneLen)).toFloat())
+            close()
+        }
+        drawPath(cone, Color(0x2255CCFF))
+
+        // Marqueur joueur orienté (lacet MC : 0 = sud +Z, 90 = ouest -X).
+        val s = 5.5.dp.toPx()
         val tip = Offset(sx + (dx * s).toFloat(), sy + (dz * s).toFloat())
         val bl = Offset(
             sx + (-dx * s * 0.6 - px * s * 0.55).toFloat(),

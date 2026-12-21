@@ -20,6 +20,9 @@ object McAssets {
     @Volatile
     private var lang: Map<String, String>? = null
 
+    @Volatile
+    private var icons: Map<String, String>? = null
+
     private val DIACRITICS = Regex("\\p{M}+")
 
     fun init(context: Context) {
@@ -30,6 +33,7 @@ object McAssets {
     fun warmup() {
         fontBitmap()
         ensureLang()
+        ensureIcons()
         listOf(
             "slot", "slot_frame", "button", "button_highlighted", "button_disabled",
             "heart_full", "heart_half", "heart_empty",
@@ -68,13 +72,46 @@ object McAssets {
         val key = "icon:$path"
         synchronized(cache) {
             if (cache.containsKey(key)) return cache[key]
+            ensureIcons()
             var found: Bitmap? = null
-            for (cand in iconCandidates(path)) {
-                found = open(cand)
-                if (found != null) break
+            // Table générée par l'extraction : couvre tous les objets (bouclier, lits, bannières, coffres...).
+            icons?.get(path)?.let { mapped ->
+                found = open(mapped)
+            }
+            if (found == null) {
+                for (cand in iconCandidates(path)) {
+                    found = open(cand)
+                    if (found != null) break
+                }
             }
             cache[key] = found
             return found
+        }
+    }
+
+    /** Table des 1686 icônes (path d'objet -> fichier PNG embarqué), générée par tools/extract-mc-assets.ps1. */
+    private fun ensureIcons() {
+        if (icons != null) return
+        synchronized(lock) {
+            if (icons != null) return
+            val map = HashMap<String, String>(2048)
+            try {
+                val ctx = appContext
+                if (ctx != null) {
+                    val txt = ctx.assets.open("mc/icons.json")
+                        .bufferedReader(Charsets.UTF_8)
+                        .use { it.readText() }
+                    val obj = JSONObject(txt)
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        map[k] = obj.optString(k, "")
+                    }
+                }
+            } catch (_: Exception) {
+                // pas de table : repli sur les candidats heuristiques
+            }
+            icons = map
         }
     }
 

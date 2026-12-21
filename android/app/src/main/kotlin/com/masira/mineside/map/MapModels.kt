@@ -6,7 +6,13 @@ import com.masira.mineside.protocol.Protocol
 import kotlin.math.roundToInt
 
 /** Chunk de carte décodé en pixels 16x16 + hauteurs de surface (index z*16+x). */
-class ChunkTile(val chunkX: Int, val chunkZ: Int, val colors: IntArray, val tops: ShortArray) {
+class ChunkTile(
+    val chunkX: Int,
+    val chunkZ: Int,
+    val colors: IntArray,
+    val tops: ShortArray,
+    val kind: Int = Protocol.MAP_KIND_SURFACE,
+) {
     val key: Long get() = keyOf(chunkX, chunkZ)
 
     fun topY(i: Int): Int = tops[i].toInt()
@@ -18,6 +24,7 @@ class ChunkTile(val chunkX: Int, val chunkZ: Int, val colors: IntArray, val tops
         fun keyOf(cx: Int, cz: Int): Long = (cx.toLong() shl 32) or (cz.toLong() and 0xFFFFFFFFL)
 
         fun from(mc: Messages.MapChunk): ChunkTile {
+            val cave = mc.kind == Protocol.MAP_KIND_CAVE
             val paletteColors = IntArray(mc.palette.size) { i ->
                 val p = mc.palette[i]
                 argb(p.r, p.g, p.b)
@@ -38,10 +45,20 @@ class ChunkTile(val chunkX: Int, val chunkZ: Int, val colors: IntArray, val tops
                 val flags = mc.colFlags(i)
                 if (flags and Protocol.MAP_COL_EMPTY != 0 || pi !in paletteColors.indices) {
                     empty[i] = true
-                    colors[i] = EMPTY_COLOR
+                    colors[i] = if (cave) CAVE_EMPTY_COLOR else EMPTY_COLOR
                     continue
                 }
-                var c = paletteColors[pi]
+                val base = paletteColors[pi]
+                if (cave) {
+                    // Carte des grottes : paroi/plafond au niveau du joueur = sombre ; cavité ouverte = éclaircie.
+                    colors[i] = if (flags and Protocol.MAP_COL_CAVE != 0) {
+                        blend(shade(base, 0.85f), CAVE_OPEN_COLOR, 0.55f)
+                    } else {
+                        shade(base, 0.38f)
+                    }
+                    continue
+                }
+                var c = base
                 val kind = paletteKinds[pi]
                 if (kind and Protocol.MAP_BLOCK_VEGETATION != 0 && bi in biomeColors.indices) {
                     c = tint(c, biomeColors[bi])
@@ -54,7 +71,8 @@ class ChunkTile(val chunkX: Int, val chunkZ: Int, val colors: IntArray, val tops
                 }
                 colors[i] = c
             }
-            // Relief : éclaircit/assombrit selon l'écart de hauteur avec les colonnes voisines.
+            // Relief : éclaircit/assombrit selon l'écart de hauteur avec les colonnes voisines (surface uniquement).
+            if (cave) return ChunkTile(mc.chunkX, mc.chunkZ, colors, tops, mc.kind)
             val shaded = IntArray(Protocol.MAP_COLUMNS)
             for (z in 0 until 16) {
                 for (x in 0 until 16) {
@@ -76,10 +94,12 @@ class ChunkTile(val chunkX: Int, val chunkZ: Int, val colors: IntArray, val tops
                     shaded[i] = shade(colors[i], factor)
                 }
             }
-            return ChunkTile(mc.chunkX, mc.chunkZ, shaded, tops)
+            return ChunkTile(mc.chunkX, mc.chunkZ, shaded, tops, mc.kind)
         }
 
         private const val EMPTY_COLOR = 0xFF12151C.toInt()
+        private const val CAVE_EMPTY_COLOR = 0xFF06080C.toInt()
+        private const val CAVE_OPEN_COLOR = 0xFF6F7F95.toInt()
         private const val WATER_COLOR = 0xFF2B4E9B.toInt()
 
         private fun argb(r: Int, g: Int, b: Int): Int =
@@ -126,12 +146,26 @@ data class Waypoint(
     val kind: Int = 0,
 )
 
-/** État carte exposé à l'UI : chunks explorés (base + direct) et waypoints du monde courant. */
+/** Entité proche du joueur affichée sur la carte (radar). flags = Protocol.ENTITY_*. */
+data class EntityMark(
+    val id: Int,
+    val x: Double,
+    val y: Double,
+    val z: Double,
+    val typeId: String,
+    val flags: Int,
+    val name: String,
+)
+
+/** État carte exposé à l'UI : chunks du mode courant (surface ou grotte), entités et waypoints. */
 data class MapUi(
     val worldKey: String = "",
     val dimension: String = "minecraft:overworld",
+    val mode: Int = Protocol.MAP_KIND_SURFACE,
     val chunks: Map<Long, ChunkTile> = emptyMap(),
     val live: Set<Long> = emptySet(),
     val waypoints: List<Waypoint> = emptyList(),
+    val entities: List<EntityMark> = emptyList(),
+    val entitiesEnabled: Boolean = true,
     val revision: Long = 0L,
 )

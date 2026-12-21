@@ -47,7 +47,7 @@ En-tête = **14 octets** : magic `43 53`, `ver=0x01`, `type`, `flags`, `rsvd`, `
 
 1. **TLS** : le téléphone vérifie l'épinglage SPKI s'il existe ; sinon mode appairage (certificat accepté temporairement pour calculer le code).
 2. **C→S `HELLO`** (`0x01`) : `u8 protoMax`, `string appVersion`, `string deviceId` (UUID aléatoire stable de l'app), `string deviceName`, `u8 authMode` (`0` = nouveau terminal, `1` = jeton existant).
-3. **S→C `HELLO_ACK`** (`0x02`) : `u8 proto`, `string modVersion`, `string serverName`, `bool pairingOpen`, `u8 capabilities` (bits : carte, inventaire, événements, chat).
+3. **S→C `HELLO_ACK`** (`0x02`) : `u8 proto`, `string modVersion`, `string serverName`, `bool pairingOpen`, `u8 capabilities` (bits : bit0 carte, bit1 inventaire, bit2 événements, bit3 chat, bit4 carte grotte `CAP_MAP_CAVE`, bit5 radar d'entités `CAP_ENTITIES`).
 4. **Appairage** (authMode 0) — le PC doit avoir `/mineside pair` actif (fenêtre 120 s) :
    - **C→S `PAIR`** (`0x03`) : `string code` (6 chiffres), `string deviceName`.
    - Le PC vérifie : fenêtre ouverte, code correct, pas de doublon `deviceId`. Il génère un jeton `token` (32 octets aléatoires), stocke `SHA-256(deviceId || 0x00 || token)` (hexadécimal) dans `devices.json`, répond :
@@ -83,14 +83,15 @@ Index : `0..8` hotbar, `9..35` inventaire, `36..39` armure (pieds→tête), `40`
 
 ### 4.5 `MAP_CHUNK` — `0x14`
 Le payload est compressé (`flags & 0x01`) au-delà de 64 octets.
-`string dimension`, `i32 chunkX`, `i32 chunkZ`, `u8 kind` (`0` = surface), `varint paletteLen`, `list<PaletteEntry>`, `varint biomePaletteLen`, `list<BiomeEntry>`, `256 × Column`.
+`string dimension`, `i32 chunkX`, `i32 chunkZ`, `u8 kind` (`0` = surface, `1` = grotte), `varint paletteLen`, `list<PaletteEntry>`, `varint biomePaletteLen`, `list<BiomeEntry>`, `256 × Column`.
+- `kind = 1` (carte des grottes, `CAP_MAP_CAVE`) : tranche horizontale au niveau Y du joueur. Pour chaque colonne : si le bloc au niveau du joueur est non-air, il est retenu sans flag ; sinon le premier bloc plein en dessous est retenu et `colFlags` bit2 (`MAP_COL_CAVE`) marque une cavité ouverte. Le téléphone assombrit les parois et éclaircit les cavités ouvertes.
 - `PaletteEntry = { string blockId, u8 r, u8 g, u8 b, u8 kindFlags }` — `blockId` ex. `minecraft:diamond_ore` ; couleur carte RVB ; `kindFlags` : bit0 minerai, bit1 liquide, bit2 végétation, bit3 tronc/bûche, bit4 neige/glace, bit5 autre intéressant (à préciser).
 - `BiomeEntry = { string id, u8 r, u8 g, u8 b }` — couleur de teinte herbe/feuillage.
 - `Column = { i16 topY, u16 paletteIndex, u8 biomeIndex, u8 colFlags }` — ordre `z * 16 + x` ; `topY` = Y du bloc le plus haut non-air (liquides inclus) ; `paletteIndex` = bloc de cette colonne ; `colFlags` : bit0 colonne vide (vide/au-delà du monde), bit1 sous l'eau, bit2 en grotte/plafonné.
-- Sémantique : un chunk n'est envoyé que s'il est chargé côté client et dans le rayon demandé ; jamais deux fois sans modification ; le téléphone remplace la ligne `(worldKey, dimension, chunkX, chunkZ)` et met à jour son index de minerais.
+- Sémantique : un chunk n'est envoyé que s'il est chargé côté client et dans le rayon demandé. Une fois le rayon initial envoyé, le PC revérifie en round-robin un chunk déjà envoyé (budget partagé, ~1 chunk / 50 ms) et renvoie un `MAP_CHUNK` si l'empreinte (FNV-1a 64 du payload) a changé (construction, destruction) — la carte se met à jour en temps réel (~5 s pour un rayon de 6 chunks). Le téléphone remplace la ligne `(worldKey, dimension, chunkX, chunkZ, kind)` et met à jour son index de minerais.
 
 ### 4.6 `CHUNK_UNLOAD` — `0x15`
-`string dimension`, `i32 chunkX`, `i32 chunkZ` — le PC n'a plus ce chunk en rayon ; le téléphone **conserve** les données en base (carte explorée) et les retire seulement de la mémoire de rendu.
+`string dimension`, `i32 chunkX`, `i32 chunkZ`, `u8 kind` (optionnel en fin de payload : `0` surface par défaut, `1` grotte) — le PC n'a plus ce chunk en rayon (ou a changé de mode / de tranche Y en grotte) ; le téléphone **conserve** les données en base (carte explorée) et les retire seulement de la mémoire de rendu du mode courant.
 
 ### 4.7 `GAME_EVENT` — `0x16`
 `u8 eventType`, `i64 clientTimeMs`, puis selon le type :
@@ -105,10 +106,16 @@ Le payload est compressé (`flags & 0x01`) au-delà de 64 octets.
 - `9 SESSION_START` / `10 SESSION_END` : `string worldKey`.
 Les événements sont best-effort et peuvent être agrégés (ex. compteurs) ; le téléphone doit tolérer leur perte sans casser ses stats (recalcul sur `INVENTORY_FULL`/`PLAYER_STATE` quand possible).
 
+### 4.8 `ENTITIES` — `0x17`
+Instantané périodique (~4 Hz) des entités proches, envoyé uniquement si une session a `entitiesEnabled=1` (`CAP_ENTITIES`).
+`string dimension`, `varint count` (≤ 128), puis `count × EntityEntry` :
+`i32 id` (id réseau de l'entité), `f64 x`, `f64 y`, `f64 z`, `string typeId` (clé registre ex. `minecraft:zombie`), `u8 flags` (bit0 `ENTITY_HOSTILE`, bit1 `ENTITY_PASSIVE`, bit2 `ENTITY_PLAYER`, bit3 `ENTITY_ITEM`, bit4 `ENTITY_BOSS`), `string name` (nom du joueur, vide sinon).
+Filtre PC : entités vivantes dans ~64 blocs du joueur, hors joueur local ; joueurs, objets au sol et entités vivantes uniquement. Le téléphone affiche des points colorés par catégorie (joueur cyan, passif vert, hostile rouge, objet jaune, boss magenta) sur la mini-carte et la carte complète.
+
 ## 5. Messages téléphone → PC
 
 ### 5.1 `SET_SUBSCRIPTIONS` — `0x20`
-`u8 mapEnabled`, `u8 mapRadiusChunks` (0 = désactivé, max 32), `u16 stateRateHz` (1–10), `u8 eventsEnabled`, `u8 inventoryEnabled`. Remplace les abonnements précédents.
+`u8 mapEnabled`, `u8 mapRadiusChunks` (0 = désactivé, max 32), `u16 stateRateHz` (1–10), `u8 eventsEnabled`, `u8 inventoryEnabled`, `u8 mapMode` (`0` surface, `1` grotte ; absent = `0`), `u8 entitiesEnabled` (absent = `0`). Remplace les abonnements précédents. Un changement de `mapMode` déclenche côté PC le déchargement de l'ancien mode (`CHUNK_UNLOAD` avec son `kind`) puis l'envoi du nouveau ; en grotte, un changement de tranche Y (16 blocs) refait de même.
 
 ### 5.2 `REQUEST_SYNC` — `0x21`
 `u8 flags` : bit0 monde, bit1 joueur, bit2 inventaire, bit3 carte (re-envoi forcé du rayon), bit4 événements récents. Le PC répond par les messages correspondants (respecte la backpressure).
@@ -123,7 +130,7 @@ Options de confort côté PC (ex. afficher un HUD « téléphone connecté »), 
 
 - Ordre de service sur le PC : `PONG`/contrôle > `ERROR` > état joueur/monde > événements > carte.
 - État joueur : max 10 Hz sur changement, heartbeat 1 Hz. Monde : heartbeat 5 s. Inventaire : full à la connexion + deltas.
-- Carte : max 1 chunk / 100 ms ; file bornée (64) ; les chunks les plus proches du joueur passent en premier ; `CHUNK_UNLOAD` ne bloque jamais.
+- Carte : max 1 chunk / 50 ms (initial ou vérification temps réel) ; file bornée ; les chunks les plus proches du joueur passent en priorité ; `CHUNK_UNLOAD` ne bloque jamais. Entités : ~4 Hz, ≤ 128 entrées par instantané.
 - Backpressure : si la socket n'écrit pas assez vite (file sortante > 256 Ko), on abandonne les `MAP_CHUNK` les plus anciens (le téléphone redemandera via `REQUEST_SYNC`) ; jamais de perte silencieuse d'état/inventaire.
 - Limite d'entrée téléphone → PC : 128 Ko/s et 64 messages/s ; au-delà `ERROR RATE_LIMITED`.
 

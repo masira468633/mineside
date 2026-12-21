@@ -32,6 +32,7 @@ public final class Protocol {
 	public static final int MAP_CHUNK = 0x14;
 	public static final int CHUNK_UNLOAD = 0x15;
 	public static final int GAME_EVENT = 0x16;
+	public static final int ENTITIES = 0x17;
 
 	// Commandes téléphone -> PC
 	public static final int SET_SUBSCRIPTIONS = 0x20;
@@ -55,6 +56,8 @@ public final class Protocol {
 	public static final int CAP_INVENTORY = 2;
 	public static final int CAP_EVENTS = 4;
 	public static final int CAP_CHAT = 8;
+	public static final int CAP_MAP_CAVE = 16;
+	public static final int CAP_ENTITIES = 32;
 
 	// Masques REQUEST_SYNC
 	public static final int SYNC_WORLD = 1;
@@ -86,6 +89,7 @@ public final class Protocol {
 
 	// Carte
 	public static final int MAP_KIND_SURFACE = 0;
+	public static final int MAP_KIND_CAVE = 1;
 	public static final int MAP_COL_EMPTY = 1;
 	public static final int MAP_COL_UNDERWATER = 1 << 1;
 	public static final int MAP_COL_CAVE = 1 << 2;
@@ -99,4 +103,11 @@ public final class Protocol {
 	public static final int MAP_COLUMN_BYTES = 6; // i16 topY, u16 paletteIndex, u8 biomeIndex, u8 colFlags
 	public static final int MAP_MAX_PALETTE = 256;
 	public static final int MAP_MAX_BIOMES = 256;
+
+	// Drapeaux des entités (message ENTITIES)
+	public static final int ENTITY_HOSTILE = 1;
+	public static final int ENTITY_PASSIVE = 1 << 1;
+	public static final int ENTITY_PLAYER = 1 << 2;
+	public static final int ENTITY_ITEM = 1 << 3;
+	public static final int ENTITY_BOSS = 1 << 4;
 }

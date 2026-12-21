@@ -48,6 +48,11 @@ object McColors {
     val Green = Color(0xFF55FF55)
     val Red = Color(0xFFFF5555)
     val Aqua = Color(0xFF55FFFF)
+    val Blue = Color(0xFF5555FF)
+    val Purple = Color(0xFFAA00AA)
+    val InputBg = Color(0xFF000000)
+    val BorderLight = Color(0xFFA0A0A0)
+    val BorderDark = Color(0xFF555555)
 }
 
 /** Panneau sombre à bord biseauté façon interface Minecraft. */
@@ -57,6 +62,7 @@ fun McPanel(
     title: String? = null,
     titleRight: (@Composable () -> Unit)? = null,
     padding: Dp = 8.dp,
+    titlePx: Float = 1.35f,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
@@ -83,7 +89,7 @@ fun McPanel(
     ) {
         if (title != null) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                McText(title, px = 1.3f, color = McColors.Gold)
+                McText(title, px = titlePx, color = McColors.Gold)
                 if (titleRight != null) {
                     Spacer(Modifier.weight(1f))
                     titleRight()
@@ -170,12 +176,13 @@ fun McButton(
     enabled: Boolean = true,
     fontPx: Float = 1.35f,
     height: Dp = 24.dp,
+    active: Boolean = false,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val key = when {
         !enabled -> "button_disabled"
-        pressed -> "button_highlighted"
+        pressed || active -> "button_highlighted"
         else -> "button"
     }
     val bmp = remember(key) { McAssets.gui(key) }
@@ -203,7 +210,11 @@ fun McButton(
         McText(
             text = text,
             px = fontPx,
-            color = if (enabled) Color.White else Color(0xFFA0A0A0),
+            color = when {
+                !enabled -> Color(0xFFA0A0A0)
+                active -> McColors.Yellow
+                else -> Color.White
+            },
             shadow = enabled,
         )
     }

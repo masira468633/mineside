@@ -261,13 +261,60 @@ object Messages {
         }
     }
 
-    data class ChunkUnload(val dimension: String, val chunkX: Int, val chunkZ: Int) {
+    data class ChunkUnload(val dimension: String, val chunkX: Int, val chunkZ: Int, val kind: Int = Protocol.MAP_KIND_SURFACE) {
         fun encode(w: PayloadWriter) {
-            w.writeString(dimension).writeI32(chunkX).writeI32(chunkZ)
+            w.writeString(dimension).writeI32(chunkX).writeI32(chunkZ).writeU8(kind)
         }
 
         companion object {
-            fun decode(r: PayloadReader) = ChunkUnload(r.readString(), r.readI32(), r.readI32())
+            fun decode(r: PayloadReader): ChunkUnload {
+                val dimension = r.readString()
+                val chunkX = r.readI32()
+                val chunkZ = r.readI32()
+                val kind = if (r.remaining() >= 1) r.readU8() else Protocol.MAP_KIND_SURFACE
+                return ChunkUnload(dimension, chunkX, chunkZ, kind)
+            }
+        }
+    }
+
+    /** Entité proche du joueur (radar de la carte). flags = ENTITY_* de Protocol. */
+    data class EntityEntry(
+        val id: Int,
+        val x: Double,
+        val y: Double,
+        val z: Double,
+        val typeId: String,
+        val flags: Int,
+        val name: String,
+    ) {
+        fun encode(w: PayloadWriter) {
+            w.writeI32(id).writeF64(x).writeF64(y).writeF64(z).writeString(typeId).writeU8(flags).writeString(name)
+        }
+
+        companion object {
+            fun decode(r: PayloadReader) =
+                EntityEntry(r.readI32(), r.readF64(), r.readF64(), r.readF64(), r.readString(), r.readU8(), r.readString())
+        }
+    }
+
+    /** Instantané périodique des entités autour du joueur (message ENTITIES). */
+    data class Entities(val dimension: String, val entities: List<EntityEntry>) {
+        fun encode(w: PayloadWriter) {
+            w.writeString(dimension).writeVarInt(entities.size)
+            for (e in entities) e.encode(w)
+        }
+
+        companion object {
+            const val MAX_ENTITIES = 128
+
+            fun decode(r: PayloadReader): Entities {
+                val dimension = r.readString()
+                val n = r.readVarInt()
+                if (n < 0 || n > MAX_ENTITIES) throw ProtocolException("Trop d'entités: $n")
+                val list = ArrayList<EntityEntry>(n)
+                for (i in 0 until n) list.add(EntityEntry.decode(r))
+                return Entities(dimension, list)
+            }
         }
     }
 
@@ -400,20 +447,34 @@ object Messages {
         val stateRateHz: Int,
         val eventsEnabled: Boolean,
         val inventoryEnabled: Boolean,
+        val mapMode: Int = Protocol.MAP_KIND_SURFACE,
+        val entitiesEnabled: Boolean = false,
     ) {
         fun encode(w: PayloadWriter) {
-            w.writeBool(mapEnabled).writeU8(mapRadiusChunks).writeU16(stateRateHz).writeBool(eventsEnabled).writeBool(inventoryEnabled)
+            w.writeBool(mapEnabled).writeU8(mapRadiusChunks).writeU16(stateRateHz).writeBool(eventsEnabled)
+                .writeBool(inventoryEnabled).writeU8(mapMode).writeBool(entitiesEnabled)
         }
 
         companion object {
             fun decode(r: PayloadReader): Subscriptions {
-                val s = Subscriptions(r.readBool(), r.readU8(), r.readU16(), r.readBool(), r.readBool())
+                val mapEnabled = r.readBool()
+                val radius = r.readU8()
+                val rate = r.readU16()
+                val events = r.readBool()
+                val inventory = r.readBool()
+                // Champs ajoutés en fin de payload (v1) : tolère les anciennes apps/mod.
+                val mapMode = if (r.remaining() >= 1) r.readU8() else Protocol.MAP_KIND_SURFACE
+                val entities = if (r.remaining() >= 1) r.readBool() else false
+                val s = Subscriptions(mapEnabled, radius, rate, events, inventory, mapMode, entities)
                 if (s.stateRateHz !in 1..10) throw ProtocolException("stateRateHz hors bornes: ${s.stateRateHz}")
                 if (s.mapRadiusChunks > 32) throw ProtocolException("mapRadiusChunks hors bornes: ${s.mapRadiusChunks}")
+                if (s.mapMode != Protocol.MAP_KIND_SURFACE && s.mapMode != Protocol.MAP_KIND_CAVE) {
+                    throw ProtocolException("mapMode inconnu: ${s.mapMode}")
+                }
                 return s
             }
 
-            fun defaults() = Subscriptions(mapEnabled = false, mapRadiusChunks = 0, stateRateHz = 10, eventsEnabled = false, inventoryEnabled = true)
+            fun defaults() = Subscriptions(false, 0, 10, false, true)
         }
     }
 

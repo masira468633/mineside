@@ -28,6 +28,7 @@ object Protocol {
     const val MAP_CHUNK = 0x14
     const val CHUNK_UNLOAD = 0x15
     const val GAME_EVENT = 0x16
+    const val ENTITIES = 0x17
 
     // Commandes téléphone -> PC
     const val SET_SUBSCRIPTIONS = 0x20
@@ -51,6 +52,8 @@ object Protocol {
     const val CAP_INVENTORY = 2
     const val CAP_EVENTS = 4
     const val CAP_CHAT = 8
+    const val CAP_MAP_CAVE = 16
+    const val CAP_ENTITIES = 32
 
     // Masques REQUEST_SYNC
     const val SYNC_WORLD = 1
@@ -82,6 +85,7 @@ object Protocol {
 
     // Carte
     const val MAP_KIND_SURFACE = 0
+    const val MAP_KIND_CAVE = 1
     const val MAP_COL_EMPTY = 1
     const val MAP_COL_UNDERWATER = 1 shl 1
     const val MAP_COL_CAVE = 1 shl 2
@@ -95,6 +99,13 @@ object Protocol {
     const val MAP_COLUMN_BYTES = 6
     const val MAP_MAX_PALETTE = 256
     const val MAP_MAX_BIOMES = 256
+
+    // Drapeaux des entités (message ENTITIES)
+    const val ENTITY_HOSTILE = 1
+    const val ENTITY_PASSIVE = 1 shl 1
+    const val ENTITY_PLAYER = 1 shl 2
+    const val ENTITY_ITEM = 1 shl 3
+    const val ENTITY_BOSS = 1 shl 4
 
     // Index des slots utiles (vanilla)
     const val SLOT_CRAFT = 0

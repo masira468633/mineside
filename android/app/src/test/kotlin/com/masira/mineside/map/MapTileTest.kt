@@ -58,4 +58,41 @@ class MapTileTest {
         assertTrue("pierre sous l'eau plus bleue que rouge", stoneB > stoneR)
         assertNotEquals(grass, stone)
     }
+
+    @Test
+    fun caveTileShowsDarkWallsAndLighterOpenCavities() {
+        val columns = ByteArray(Protocol.MAP_COLUMNS * Protocol.MAP_COLUMN_BYTES)
+        // Colonne 0 : paroi pleine au niveau du joueur (pas de flag CAVE).
+        columns[0] = 0
+        columns[1] = 20
+        columns[2] = 0
+        columns[3] = 0
+        columns[4] = 0
+        columns[5] = 0
+        // Colonne 1 : cavité ouverte (air au niveau du joueur, sol trouvé en dessous).
+        val o = Protocol.MAP_COLUMN_BYTES
+        columns[o] = 0
+        columns[o + 1] = 15
+        columns[o + 2] = 0
+        columns[o + 3] = 0
+        columns[o + 4] = 0
+        columns[o + 5] = Protocol.MAP_COL_CAVE.toByte()
+        // Colonne 255 : vide.
+        columns[255 * Protocol.MAP_COLUMN_BYTES + 5] = Protocol.MAP_COL_EMPTY.toByte()
+
+        val mc = Messages.MapChunk(
+            "minecraft:overworld", 0, 0, Protocol.MAP_KIND_CAVE,
+            listOf(Messages.PaletteEntry("minecraft:stone", 125, 125, 125, 0)),
+            listOf(Messages.BiomeEntry("minecraft:plains", 143, 191, 106)),
+            columns,
+        )
+        val tile = ChunkTile.from(mc)
+        assertEquals(Protocol.MAP_KIND_CAVE, tile.kind)
+        fun lum(c: Int) = ((c shr 16) and 0xFF) + ((c shr 8) and 0xFF) + (c and 0xFF)
+        val wall = tile.colors[0]
+        val open = tile.colors[1]
+        assertTrue("paroi sombre", lum(wall) < 200)
+        assertTrue("cavité ouverte plus claire que la paroi", lum(open) > lum(wall) + 100)
+        assertEquals(0xFF, (tile.colors[255] ushr 24) and 0xFF)
+    }
 }
