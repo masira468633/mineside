@@ -12,6 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/masira468633/mineside/actions/workflows/ci.yml"><img src="https://github.com/masira468633/mineside/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/masira468633/mineside/releases"><img src="https://img.shields.io/github/v/release/masira468633/mineside?include_prereleases&label=release&color=35e0d8" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-3da639" alt="Licence MIT"></a>
   <img src="https://img.shields.io/badge/Minecraft-26.4.1-62b47a" alt="Minecraft 26.4.1">
   <img src="https://img.shields.io/badge/Fabric-0.20.1-dbd0b4" alt="Fabric 0.20.1">
