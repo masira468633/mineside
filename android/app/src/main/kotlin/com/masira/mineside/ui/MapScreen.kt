@@ -60,8 +60,10 @@ import com.masira.mineside.PlayerUi
 import com.masira.mineside.UiState
 import com.masira.mineside.map.ChunkTile
 import com.masira.mineside.map.EntityMark
+import com.masira.mineside.map.MapTextures
 import com.masira.mineside.map.MapUi
 import com.masira.mineside.map.SeedTile
+import com.masira.mineside.map.seedTerrainKey
 import com.masira.mineside.map.Waypoint
 import com.masira.mineside.map.WaypointLogic
 import com.masira.mineside.protocol.Protocol
@@ -287,8 +289,8 @@ fun MapScreen(state: UiState, vm: MineSideViewModel) {
                     vm.selectWaypoint(wp?.id)
                     if (wp != null) selectedEntity = null
                 },
-                onNeedSeed = { dim, minX, minZ, maxX, maxZ ->
-                    vm.ensureSeedTiles(dim, minX, minZ, maxX, maxZ)
+                onNeedSeed = { dim, minX, minZ, maxX, maxZ, ppb ->
+                    vm.ensureSeedTiles(dim, minX, minZ, maxX, maxZ, pxPerBlock = ppb)
                 },
             )
 
@@ -1043,6 +1045,11 @@ private fun AppearanceDialog(map: MapUi, vm: MineSideViewModel, onDismiss: () ->
                 onPlus = { vm.updateAppearance { it.copy(minimapSize = it.minimapSize + 0.1f) } },
             )
             StepperRow(
+                "PORTEE MINI-CARTE (BLOCS)", "${app.minimapBlocks}",
+                onMinus = { vm.updateAppearance { it.copy(minimapBlocks = (it.minimapBlocks - 32).coerceIn(64, 384)) } },
+                onPlus = { vm.updateAppearance { it.copy(minimapBlocks = (it.minimapBlocks + 32).coerceIn(64, 384)) } },
+            )
+            StepperRow(
                 "OPACITE", String.format(Locale.ROOT, "%.2f", app.opacity),
                 onMinus = { vm.updateAppearance { it.copy(opacity = it.opacity - 0.05f) } },
                 onPlus = { vm.updateAppearance { it.copy(opacity = it.opacity + 0.05f) } },
@@ -1340,11 +1347,11 @@ private fun MapCanvas(
     onLongPressWorld: (Double, Double) -> Unit,
     onTapEntity: (EntityMark?) -> Unit,
     onTapWaypoint: (Waypoint?) -> Unit,
-    onNeedSeed: (String, Double, Double, Double, Double) -> Unit,
+    onNeedSeed: (String, Double, Double, Double, Double, Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val bitmapCache = remember { WeakHashMap<ChunkTile, ImageBitmap>() }
-    val seedBitmapCache = remember { WeakHashMap<SeedTile, ImageBitmap>() }
+    val seedBitmapCache = remember { WeakHashMap<Any, ImageBitmap>() }
     val iconCache = remember { HashMap<String, ImageBitmap?>() }
     val labelPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1373,9 +1380,9 @@ private fun MapCanvas(
                 val cz = if (following) vp.player.z else vp.centerZ
                 val halfW = canvasSize.width / 2f / ppb
                 val halfH = canvasSize.height / 2f / ppb
-                latestNeedSeed(mapDimension, cx - halfW, cz - halfH, cx + halfW, cz + halfH)
+                latestNeedSeed(mapDimension, cx - halfW, cz - halfH, cx + halfW, cz + halfH, ppb)
             }
-            delay(900)
+            delay(350)
         }
     }
 
@@ -1514,6 +1521,32 @@ private fun MapCanvas(
                     filterQuality = FilterQuality.None,
                 )
             }
+            // Terrain texturé de la seed (chunks calculés à fort zoom) par-dessus les biomes.
+            for (terrain in vp.map.seedTerrain.values) {
+                val src = terrain.source ?: continue
+                if (src.dimension != vp.map.dimension) continue
+                val bx0 = terrain.chunkX * 16.0
+                val bz0 = terrain.chunkZ * 16.0
+                if (bx0 + 16.0 < cx - halfWBlocks || bx0 > cx + halfWBlocks ||
+                    bz0 + 16.0 < cz - halfHBlocks || bz0 > cz + halfHBlocks
+                ) continue
+                val left = ((bx0 - cx) * ppb + w / 2.0)
+                val top = ((bz0 - cz) * ppb + h / 2.0)
+                val x0 = floor(left).toInt()
+                val y0 = floor(top).toInt()
+                val x1 = floor(left + 16.0 * ppb).toInt()
+                val y1 = floor(top + 16.0 * ppb).toInt()
+                val image = seedBitmapCache.getOrPut(terrain) {
+                    (MapTextures.chunkBitmap(terrain) ?: terrain.toBitmap()).asImageBitmap()
+                }
+                drawImage(
+                    image = image,
+                    dstOffset = IntOffset(x0, y0),
+                    dstSize = IntSize((x1 - x0).coerceAtLeast(1), (y1 - y0).coerceAtLeast(1)),
+                    alpha = 0.30f,
+                    filterQuality = FilterQuality.None,
+                )
+            }
         }
 
         // 1) Chunks explorés visibles (bitmap 16x16 sans interpolation).
@@ -1531,14 +1564,19 @@ private fun MapCanvas(
                 val y0 = floor(top).toInt()
                 val x1 = floor(left + 16.0 * ppb).toInt()
                 val y1 = floor(top + 16.0 * ppb).toInt()
-                val image = bitmapCache.getOrPut(tile) { tile.toBitmap().asImageBitmap() }
+                val image = bitmapCache.getOrPut(tile) {
+                    val tex = if (tile.kind == Protocol.MAP_KIND_SURFACE && tile.source != null) {
+                        MapTextures.chunkBitmap(tile)
+                    } else null
+                    (tex ?: tile.toBitmap()).asImageBitmap()
+                }
                 drawImage(
                     image = image,
                     dstOffset = IntOffset(x0, y0),
                     dstSize = IntSize((x1 - x0).coerceAtLeast(1), (y1 - y0).coerceAtLeast(1)),
                     alpha = app.opacity,
                     colorFilter = styleFilter,
-                    filterQuality = FilterQuality.None,
+                    filterQuality = if (tile.kind == Protocol.MAP_KIND_SURFACE && ppb > 1.5f) FilterQuality.Low else FilterQuality.None,
                 )
             }
         }

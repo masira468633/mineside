@@ -508,10 +508,18 @@ public final class Messages {
 	}
 
 	/** Demande de tuile de carte seed (t�l�phone -> PC) : origines en quarts, taille en quarts. */
-	public record SeedMapRequest(int requestId, String dimension, int quartX, int quartZ, int quartY, int size) {
+	public record SeedMapRequest(int requestId, String dimension, int quartX, int quartZ, int quartY, int size,
+			int extFlags, int spanQuarts) {
+		/** Constructeur v1 (span = size, pas de LOD). */
+		public SeedMapRequest(int requestId, String dimension, int quartX, int quartZ, int quartY, int size) {
+			this(requestId, dimension, quartX, quartZ, quartY, size, 0, size);
+		}
+
 		public void encode(PayloadWriter w) {
 			w.writeI32(requestId).writeString(dimension).writeI32(quartX).writeI32(quartZ).writeI32(quartY)
 					.writeU16(size);
+			// Champs ajoutes en fin de payload (v2) : ignores par un ancien mod.
+			w.writeU8(extFlags).writeU16(spanQuarts);
 		}
 
 		public static SeedMapRequest decode(PayloadReader r) {
@@ -525,7 +533,16 @@ public final class Messages {
 			if (dimension.isEmpty() || dimension.length() > 128) {
 				throw new ProtocolException("Dimension seed invalide");
 			}
-			return new SeedMapRequest(requestId, dimension, qx, qz, qy, size);
+			int extFlags = 0;
+			int span = size;
+			if (r.remaining() >= 3) {
+				extFlags = r.readU8();
+				span = r.readU16();
+			}
+			if (span < size || span > Protocol.SEED_MAP_MAX_SPAN_QUARTS || span % size != 0) {
+				throw new ProtocolException("Etendue de tuile seed invalide: " + span + " (size " + size + ")");
+			}
+			return new SeedMapRequest(requestId, dimension, qx, qz, qy, size, extFlags, span);
 		}
 	}
 
@@ -534,7 +551,13 @@ public final class Messages {
 	 * (1 octet par quart, ordre z*size+x). Si flags bit0 (SEED_MAP_UNAVAILABLE) : palette et indices vides.
 	 */
 	public record SeedMapTile(int requestId, String dimension, int quartX, int quartZ, int quartY, int size,
-			int flags, List<BiomeEntry> palette, byte[] indices) {
+			int flags, List<BiomeEntry> palette, byte[] indices, int extFlags, int spanQuarts) {
+		/** Constructeur v1 (span = size). */
+		public SeedMapTile(int requestId, String dimension, int quartX, int quartZ, int quartY, int size,
+				int flags, List<BiomeEntry> palette, byte[] indices) {
+			this(requestId, dimension, quartX, quartZ, quartY, size, flags, palette, indices, 0, size);
+		}
+
 		public void encode(PayloadWriter w) {
 			w.writeI32(requestId).writeString(dimension).writeI32(quartX).writeI32(quartZ).writeI32(quartY)
 					.writeU16(size).writeU8(flags);
@@ -543,6 +566,8 @@ public final class Messages {
 				b.encode(w);
 			}
 			w.writeRaw(indices);
+			// Champs ajoutes en fin de payload (v2) : ignores par un ancien client.
+			w.writeU8(extFlags).writeU16(spanQuarts);
 		}
 
 		public static SeedMapTile decode(PayloadReader r) {
@@ -564,7 +589,17 @@ public final class Messages {
 			}
 			int indexCount = (flags & Protocol.SEED_MAP_UNAVAILABLE) != 0 ? 0 : size * size;
 			byte[] indices = indexCount == 0 ? new byte[0] : r.readRaw(indexCount);
-			return new SeedMapTile(requestId, dimension, qx, qz, qy, size, flags, List.copyOf(palette), indices);
+			int extFlags = 0;
+			int span = size;
+			if (r.remaining() >= 3) {
+				extFlags = r.readU8();
+				span = r.readU16();
+			}
+			if (span < size || span > Protocol.SEED_MAP_MAX_SPAN_QUARTS || span % size != 0) {
+				span = size;
+			}
+			return new SeedMapTile(requestId, dimension, qx, qz, qy, size, flags, List.copyOf(palette), indices,
+					extFlags, span);
 		}
 
 		@Override
@@ -576,6 +611,7 @@ public final class Messages {
 				return false;
 			}
 			return requestId == that.requestId && size == that.size && flags == that.flags
+					&& extFlags == that.extFlags && spanQuarts == that.spanQuarts
 					&& quartX == that.quartX && quartZ == that.quartZ && quartY == that.quartY
 					&& java.util.Objects.equals(dimension, that.dimension)
 					&& java.util.Objects.equals(palette, that.palette)
@@ -584,8 +620,138 @@ public final class Messages {
 
 		@Override
 		public int hashCode() {
-			int h = java.util.Objects.hash(requestId, dimension, quartX, quartZ, quartY, size, flags, palette);
+			int h = java.util.Objects.hash(requestId, dimension, quartX, quartZ, quartY, size, flags, palette,
+					extFlags, spanQuarts);
 			return 31 * h + java.util.Arrays.hashCode(indices);
+		}
+	}
+
+	/** Demande des structures deterministes d'une cellule (cellX/cellZ en cellules de 512 blocs). */
+	public record SeedStructuresRequest(int requestId, String dimension, int cellX, int cellZ) {
+		public void encode(PayloadWriter w) {
+			w.writeI32(requestId).writeString(dimension).writeI32(cellX).writeI32(cellZ);
+		}
+
+		public static SeedStructuresRequest decode(PayloadReader r) {
+			int requestId = r.readI32();
+			String dimension = r.readString();
+			int cellX = r.readI32(), cellZ = r.readI32();
+			if (dimension.isEmpty() || dimension.length() > 128) {
+				throw new ProtocolException("Dimension seed invalide");
+			}
+			return new SeedStructuresRequest(requestId, dimension, cellX, cellZ);
+		}
+	}
+
+	public record StructureEntry(String id, int chunkX, int chunkZ, int locateX, int locateZ, int minX, int minY,
+			int minZ, int maxX, int maxY, int maxZ) {
+		public void encode(PayloadWriter w) {
+			w.writeString(id).writeI32(chunkX).writeI32(chunkZ).writeI32(locateX).writeI32(locateZ)
+					.writeI32(minX).writeI32(minY).writeI32(minZ).writeI32(maxX).writeI32(maxY).writeI32(maxZ);
+		}
+
+		public static StructureEntry decode(PayloadReader r) {
+			return new StructureEntry(r.readString(), r.readI32(), r.readI32(), r.readI32(), r.readI32(),
+					r.readI32(), r.readI32(), r.readI32(), r.readI32(), r.readI32(), r.readI32());
+		}
+	}
+
+	public record SeedStructures(int requestId, String dimension, int cellX, int cellZ, int flags,
+			List<StructureEntry> structures) {
+		public void encode(PayloadWriter w) {
+			w.writeI32(requestId).writeString(dimension).writeI32(cellX).writeI32(cellZ).writeU8(flags);
+			w.writeVarInt(structures.size());
+			for (StructureEntry e : structures) {
+				e.encode(w);
+			}
+		}
+
+		public static SeedStructures decode(PayloadReader r) {
+			int requestId = r.readI32();
+			String dimension = r.readString();
+			int cellX = r.readI32(), cellZ = r.readI32();
+			if (dimension.isEmpty() || dimension.length() > 128) {
+				throw new ProtocolException("Dimension seed invalide");
+			}
+			int flags = r.readU8();
+			int count = r.readVarInt();
+			if (count < 0 || count > 8192) {
+				throw new ProtocolException("Nombre de structures invalide: " + count);
+			}
+			List<StructureEntry> out = new ArrayList<>(count);
+			for (int i = 0; i < count; i++) {
+				out.add(StructureEntry.decode(r));
+			}
+			return new SeedStructures(requestId, dimension, cellX, cellZ, flags, List.copyOf(out));
+		}
+	}
+
+	/** Demande du terrain de surface (1 bloc par colonne) d'un chunk de la carte seed. */
+	public record SeedTerrainRequest(int requestId, String dimension, int chunkX, int chunkZ) {
+		public void encode(PayloadWriter w) {
+			w.writeI32(requestId).writeString(dimension).writeI32(chunkX).writeI32(chunkZ);
+		}
+
+		public static SeedTerrainRequest decode(PayloadReader r) {
+			int requestId = r.readI32();
+			String dimension = r.readString();
+			int cx = r.readI32(), cz = r.readI32();
+			if (dimension.isEmpty() || dimension.length() > 128) {
+				throw new ProtocolException("Dimension seed invalide");
+			}
+			return new SeedTerrainRequest(requestId, dimension, cx, cz);
+		}
+	}
+
+	/**
+	 * Terrain de surface d'un chunk de la carte seed : palette de blocs (couleurs de repli + kindFlags),
+	 * biomes (couleur de teinte herbe/feuillage) et colonnes au meme format que MAP_CHUNK
+	 * (i16 topY, u16 paletteIndex, u8 biomeIndex, u8 colFlags). flags bit0 = indisponible.
+	 */
+	public record SeedTerrainChunk(int requestId, String dimension, int chunkX, int chunkZ, int flags,
+			List<PaletteEntry> palette, List<BiomeEntry> biomes, byte[] columns) {
+		public void encode(PayloadWriter w) {
+			w.writeI32(requestId).writeString(dimension).writeI32(chunkX).writeI32(chunkZ).writeU8(flags);
+			w.writeVarInt(palette.size());
+			for (PaletteEntry p : palette) {
+				p.encode(w);
+			}
+			w.writeVarInt(biomes.size());
+			for (BiomeEntry b : biomes) {
+				b.encode(w);
+			}
+			w.writeRaw(columns);
+		}
+
+		public static SeedTerrainChunk decode(PayloadReader r) {
+			int requestId = r.readI32();
+			String dimension = r.readString();
+			int cx = r.readI32(), cz = r.readI32();
+			if (dimension.isEmpty() || dimension.length() > 128) {
+				throw new ProtocolException("Dimension seed invalide");
+			}
+			int flags = r.readU8();
+			int paletteLen = r.readVarInt();
+			if (paletteLen < 0 || paletteLen > Protocol.SEED_TERRAIN_MAX_PALETTE) {
+				throw new ProtocolException("Palette de terrain invalide: " + paletteLen);
+			}
+			List<PaletteEntry> palette = new ArrayList<>(paletteLen);
+			for (int i = 0; i < paletteLen; i++) {
+				palette.add(PaletteEntry.decode(r));
+			}
+			int biomesLen = r.readVarInt();
+			if (biomesLen < 0 || biomesLen > Protocol.MAP_MAX_BIOMES) {
+				throw new ProtocolException("Biomes de terrain invalides: " + biomesLen);
+			}
+			List<BiomeEntry> biomes = new ArrayList<>(biomesLen);
+			for (int i = 0; i < biomesLen; i++) {
+				biomes.add(BiomeEntry.decode(r));
+			}
+			int colsLen = (flags & Protocol.SEED_TERRAIN_UNAVAILABLE) != 0 ? 0
+					: Protocol.MAP_COLUMNS * Protocol.MAP_COLUMN_BYTES;
+			byte[] columns = colsLen == 0 ? new byte[0] : r.readRaw(colsLen);
+			return new SeedTerrainChunk(requestId, dimension, cx, cz, flags, List.copyOf(palette),
+					List.copyOf(biomes), columns);
 		}
 	}
 

@@ -36,6 +36,10 @@ public final class Protocol {
 	public static final int AUTO_MARKS = 0x18;
 	/** Tuile de biomes de la carte seed (PC -> telephone). */
 	public static final int SEED_MAP_TILE = 0x19;
+	/** Structures deterministes d'une cellule de la carte seed (PC -> telephone). */
+	public static final int SEED_STRUCTURES = 0x1A;
+	/** Terrain de surface d'un chunk de la carte seed (PC -> telephone). */
+	public static final int SEED_TERRAIN = 0x1B;
 
 	// Commandes téléphone -> PC
 	public static final int SET_SUBSCRIPTIONS = 0x20;
@@ -44,6 +48,10 @@ public final class Protocol {
 	public static final int SEND_CHAT = 0x23;
 	/** Demande d'une tuile de biomes calculee depuis la graine (carte seed). */
 	public static final int SEED_MAP_REQUEST = 0x24;
+	/** Demande des structures deterministes d'une cellule (512 blocs) de la carte seed. */
+	public static final int SEED_STRUCTURES_REQUEST = 0x25;
+	/** Demande du terrain de surface d'un chunk de la carte seed (textures de blocs). */
+	public static final int SEED_TERRAIN_REQUEST = 0x26;
 
 	// Codes d'erreur
 	public static final int ERR_PROTOCOL_UNSUPPORTED = 1;
@@ -65,8 +73,14 @@ public final class Protocol {
 	public static final int CAP_ENTITIES = 32;
 	public static final int CAP_CAVE_LAYERS = 64;
 	public static final int CAP_AUTO_MARKS = 128;
-	/** Carte seed : g�n�ration de tuiles de biomes c�t� PC depuis la graine (bit 8). */
+	/** Carte seed : generation de tuiles de biomes cote PC depuis la graine (bit 8). */
 	public static final int CAP_SEED_MAP = 256;
+	/** Carte seed v2 : tuiles LOD (spanQuarts) via champs ajoutes en fin de payload (bit 9). */
+	public static final int CAP_SEED_MAP_V2 = 512;
+	/** Carte seed : enumeration des structures deterministes (bit 10). */
+	public static final int CAP_SEED_STRUCTURES = 1024;
+	/** Carte seed : terrain de surface (blocs) pour le rendu texture (bit 11). */
+	public static final int CAP_SEED_TERRAIN = 2048;
 
 	// Masques REQUEST_SYNC
 	public static final int SYNC_WORLD = 1;
@@ -138,4 +152,11 @@ public final class Protocol {
 	/** Drapeau SEED_MAP_TILE : graine indisponible (serveur distant ou dimension inconnue). */
 	public static final int SEED_MAP_UNAVAILABLE = 1;
 	public static final int SEED_MAP_MAX_PALETTE = 256;
+	/** Etendue maximale d'une tuile seed LOD en quarts (4096 quarts = 16384 blocs). */
+	public static final int SEED_MAP_MAX_SPAN_QUARTS = 4096;
+	/** Cote d'une cellule de structures de la carte seed, en blocs (32 chunks). */
+	public static final int SEED_STRUCTURE_CELL_BLOCKS = 512;
+	public static final int SEED_STRUCTURES_UNAVAILABLE = 1;
+	public static final int SEED_TERRAIN_UNAVAILABLE = 1;
+	public static final int SEED_TERRAIN_MAX_PALETTE = 256;
 }

@@ -47,6 +47,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.masira.mineside.MineSideViewModel
 import com.masira.mineside.UiState
+import com.masira.mineside.map.ChunkTile
+import com.masira.mineside.map.MapTextures
+import com.masira.mineside.map.SeedStructure
 import com.masira.mineside.map.SeedTile
 import com.masira.mineside.map.WaypointLogic
 import com.masira.mineside.protocol.Protocol
@@ -66,7 +69,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
 private const val SEED_MIN_PPB = 0.05f
-private const val SEED_MAX_PPB = 8f
+private const val SEED_MAX_PPB = 16f
 
 private val SEED_DIMENSIONS = listOf(
     "minecraft:overworld" to "SURFACE",
@@ -93,6 +96,7 @@ fun SeedMapScreen(state: UiState, vm: MineSideViewModel, onDismiss: () -> Unit) 
     var centerZ by rememberSaveable { mutableStateOf(player?.z ?: 0.0) }
     var ppb by rememberSaveable { mutableStateOf(0.6f) }
     var showLegend by rememberSaveable { mutableStateOf(true) }
+    var showStructures by rememberSaveable { mutableStateOf(true) }
     var biomeQuery by rememberSaveable { mutableStateOf("") }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     // Suit le changement de dimension du joueur tant qu'il n'a pas choisi manuellement.
@@ -103,6 +107,7 @@ fun SeedMapScreen(state: UiState, vm: MineSideViewModel, onDismiss: () -> Unit) 
     val latestSeedView by rememberUpdatedState(Triple(centerX, centerZ, ppb))
 
     val seedBitmapCache = remember { WeakHashMap<SeedTile, ImageBitmap>() }
+    val terrainBitmapCache = remember { WeakHashMap<ChunkTile, ImageBitmap>() }
     val iconCache = remember { HashMap<String, ImageBitmap?>() }
     val labelPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -111,15 +116,24 @@ fun SeedMapScreen(state: UiState, vm: MineSideViewModel, onDismiss: () -> Unit) 
         }
     }
 
-    val dimTiles = map.seedTiles.values.filter {
-        it.dimension == dimension && it.quartY == MineSideViewModel.SEED_MAP_QUART_Y
+    val dimTiles = remember(map.seedTiles, dimension) {
+        map.seedTiles.values
+            .filter { it.dimension == dimension && it.quartY == MineSideViewModel.SEED_MAP_QUART_Y }
+            .sortedByDescending { it.stepQuarts }
+    }
+    val terrainTiles = remember(map.seedTerrain, dimension) {
+        map.seedTerrain.values.filter { it.source?.dimension == dimension }
+    }
+    val dimStructures = remember(map.seedStructures, dimension) {
+        map.seedStructures.entries
+            .filter { it.key.startsWith("$dimension|") }
+            .flatMap { it.value }
+            .distinctBy { "${it.id}|${it.chunkX}|${it.chunkZ}" }
     }
     val centerBiome = remember(dimTiles, centerX, centerZ) {
         val qx = floor(centerX / 4.0).toInt()
         val qz = floor(centerZ / 4.0).toInt()
-        dimTiles.firstOrNull {
-            qx >= it.quartX && qx < it.quartX + it.size && qz >= it.quartZ && qz < it.quartZ + it.size
-        }?.biomeIdAt(qx, MineSideViewModel.SEED_MAP_QUART_Y, qz)
+        dimTiles.lastOrNull { it.covers(qx, qz) }?.biomeIdAt(qx, MineSideViewModel.SEED_MAP_QUART_Y, qz)
     }
     val biomeEntries = remember(map.seedTiles, dimension) {
         val colors = HashMap<String, Int>()
@@ -142,7 +156,7 @@ fun SeedMapScreen(state: UiState, vm: MineSideViewModel, onDismiss: () -> Unit) 
             if (scale > 0f) {
                 val halfW = canvasSize.width / 2f / scale
                 val halfH = canvasSize.height / 2f / scale
-                vm.ensureSeedTiles(dimension, cx - halfW, cz - halfH, cx + halfW, cz + halfH)
+                vm.ensureSeedTiles(dimension, cx - halfW, cz - halfH, cx + halfW, cz + halfH, pxPerBlock = scale)
             }
             delay(800)
         }
@@ -195,6 +209,12 @@ fun SeedMapScreen(state: UiState, vm: MineSideViewModel, onDismiss: () -> Unit) 
                 height = 22.dp, fontPx = 0.95f,
             )
             McButton(
+                "STRUCTURES",
+                { showStructures = !showStructures },
+                active = showStructures,
+                height = 22.dp, fontPx = 0.95f,
+            )
+            McButton(
                 "LEGENDE",
                 { showLegend = !showLegend },
                 active = showLegend,
@@ -217,7 +237,8 @@ fun SeedMapScreen(state: UiState, vm: MineSideViewModel, onDismiss: () -> Unit) 
                 px = 0.95f, color = McColors.TextDim,
             )
             McChip(prettifyId(centerBiome ?: "?"), McColors.Aqua)
-            McChip("${dimTiles.size} tuiles", McColors.TextDim)
+            McChip("${dimTiles.size} tuiles · ${terrainTiles.size} terrain", McColors.TextDim)
+            if (dimStructures.isNotEmpty()) McChip("${dimStructures.size} structures", McColors.Yellow)
             if (world != null) McChip("Graine ${world.seed}", McColors.TextDim)
         }
 
@@ -287,13 +308,77 @@ fun SeedMapScreen(state: UiState, vm: MineSideViewModel, onDismiss: () -> Unit) 
                         dstSize = IntSize(dstW, dstH),
                         filterQuality = FilterQuality.None,
                     )
-                    if (bs > 24f) {
+                    if (bs > 24f && ppb < 0.5f) {
                         drawRect(
                             color = Color(0x18FFFFFF),
                             topLeft = Offset(x0.toFloat(), y0.toFloat()),
                             size = Size(dstW.toFloat(), dstH.toFloat()),
                             style = Stroke(1f),
                         )
+                    }
+                }
+
+                // Terrain détaillé (vraies textures de blocs) par-dessus les biomes à fort zoom.
+                for (tile in terrainTiles) {
+                    val bx0 = tile.chunkX * 16.0
+                    val bz0 = tile.chunkZ * 16.0
+                    if (bx0 + 16.0 < cx - w / 2.0 / scale || bx0 > cx + w / 2.0 / scale ||
+                        bz0 + 16.0 < cz - h / 2.0 / scale || bz0 > cz + h / 2.0 / scale
+                    ) continue
+                    val left = ((bx0 - cx) * scale + w / 2.0)
+                    val top = ((bz0 - cz) * scale + h / 2.0)
+                    val x0 = floor(left).toInt()
+                    val y0 = floor(top).toInt()
+                    val x1 = floor(left + 16.0 * scale).toInt()
+                    val y1 = floor(top + 16.0 * scale).toInt()
+                    if (x1 < 0 || y1 < 0 || x0 > w || y0 > h) continue
+                    val image = terrainBitmapCache.getOrPut(tile) {
+                        (MapTextures.chunkBitmap(tile) ?: tile.toBitmap()).asImageBitmap()
+                    }
+                    drawImage(
+                        image = image,
+                        dstOffset = IntOffset(x0, y0),
+                        dstSize = IntSize((x1 - x0).coerceAtLeast(1), (y1 - y0).coerceAtLeast(1)),
+                        filterQuality = FilterQuality.None,
+                    )
+                }
+
+                // Marqueurs des structures déterministes (cellule PC de 512 blocs).
+                if (showStructures && dimStructures.isNotEmpty()) {
+                    val rBase = if (ppb >= 1.5f) 6.5.dp.toPx() else 5.dp.toPx()
+                    labelPaint.textAlign = Paint.Align.LEFT
+                    for (s in dimStructures) {
+                        val sx = ((s.locateX - cx) * scale + w / 2.0).toFloat()
+                        val sy = ((s.locateZ - cz) * scale + h / 2.0).toFloat()
+                        if (sx < -40f || sy < -30f || sx > w + 40f || sy > h + 30f) continue
+                        val st = SeedStructureIcons.styleFor(s)
+                        val fill = Color(st.colorArgb)
+                        drawCircle(
+                            color = Color(0xAA000000),
+                            radius = rBase + 1.5.dp.toPx(),
+                            center = Offset(sx, sy),
+                        )
+                        drawCircle(color = fill, radius = rBase, center = Offset(sx, sy))
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.9f),
+                            radius = rBase,
+                            center = Offset(sx, sy),
+                            style = Stroke(1.4.dp.toPx()),
+                        )
+                        drawCircle(
+                            color = Color(0xFF10141A),
+                            radius = rBase * 0.32f,
+                            center = Offset(sx, sy),
+                        )
+                        if (ppb >= 0.5f) {
+                            labelPaint.textSize = 10.sp.toPx()
+                            drawContext.canvas.nativeCanvas.drawText(
+                                SeedStructureIcons.shortLabel(s),
+                                sx + rBase + 3.dp.toPx(),
+                                sy + 3.5.dp.toPx(),
+                                labelPaint,
+                            )
+                        }
                     }
                 }
 
@@ -429,6 +514,38 @@ fun SeedMapScreen(state: UiState, vm: MineSideViewModel, onDismiss: () -> Unit) 
                                         .border(1.dp, Color.White.copy(alpha = 0.55f)),
                                 )
                                 McText(prettifyId(id), px = 0.9f, color = McColors.Text)
+                            }
+                        }
+                    }
+                    if (dimStructures.isNotEmpty()) {
+                        val fams = remember(dimStructures) {
+                            val seen = LinkedHashMap<String, Pair<String, Int>>()
+                            for (s in dimStructures) {
+                                val st = SeedStructureIcons.styleFor(s)
+                                if (st.family !in seen) seen[st.family] = st.label to st.colorArgb
+                            }
+                            seen.values.toList()
+                        }
+                        McText("STRUCTURES (${dimStructures.size})", px = 0.95f, color = McColors.Yellow, modifier = Modifier.padding(top = 4.dp))
+                        Column(
+                            modifier = Modifier
+                                .heightIn(max = 96.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            fams.forEach { (label, color) ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(9.dp)
+                                            .background(Color(color))
+                                            .border(1.dp, Color.White.copy(alpha = 0.55f)),
+                                    )
+                                    McText(label, px = 0.88f, color = McColors.Text)
+                                }
                             }
                         }
                     }

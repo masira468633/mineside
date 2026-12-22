@@ -530,6 +530,56 @@ try {
     $unresolved = $stillUnresolved
     $iconsJson = $iconMap | ConvertTo-Json -Depth 3
     [System.IO.File]::WriteAllText((Join-Path $OutDir 'icons.json'), $iconsJson, [System.Text.UTF8Encoding]::new($false))
+
+    # --- Textures de blocs pour le rendu texturé de la carte (carte principale + carte seed) ---
+    $blockTexMap = [ordered]@{}
+    foreach ($name in $itemNames) {
+        $def = Get-ItemDef $name
+        if (-not $def) { continue }
+        $m = $def['model']
+        if (-not $m -or [string]$m['type'] -ne 'minecraft:model') { continue }
+        $model = ([string]$m['model']) -replace '^minecraft:', ''
+        $isBlockModel = $model.StartsWith('block/')
+        if (-not $isBlockModel -and -not $model.StartsWith('item/')) { continue }
+        $texMap = Get-ModelTexMap $model
+        $top = $null; $side = $null
+        foreach ($k in @('up','top','end','all','side','texture','layer0','north','front')) {
+            if ($texMap.ContainsKey($k)) { $r = Resolve-TexRel $texMap[$k]; if ($r) { $top = $r; break } }
+        }
+        foreach ($k in @('side','north','front','all','east','west','up','top','texture','layer0')) {
+            if ($texMap.ContainsKey($k)) { $r = Resolve-TexRel $texMap[$k]; if ($r) { $side = $r; break } }
+        }
+        if (-not $top -and -not $side) { continue }
+        if (-not $isBlockModel -and -not (($top -and $top.StartsWith('block/')) -or ($side -and $side.StartsWith('block/')))) { continue }
+        if (-not $side) { $side = $top }
+        if (-not $top) { $top = $side }
+        $tint = 'none'
+        if ($m['tints']) {
+            $t0 = @($m['tints'])[0]
+            if ($t0) {
+                $tt = [string]$t0['type']
+                if ($tt -eq 'minecraft:grass') { $tint = 'grass' }
+                elseif ($tt -eq 'minecraft:foliage') { $tint = 'foliage' }
+                elseif ($tt -eq 'minecraft:water') { $tint = 'water' }
+                elseif ($tt -eq 'minecraft:constant') {
+                    $rgb = [int](([int64]$t0['value']) -band 0xFFFFFF)
+                    $tint = '#' + $rgb.ToString('X6')
+                }
+            }
+        }
+        $blockTexMap[$name] = [ordered]@{ top = $top; side = $side; tint = $tint }
+    }
+    if ((-not $blockTexMap.Contains('water')) -and (Test-Path (Join-Path $assetDir 'block/water_still.png'))) {
+        $blockTexMap['water'] = [ordered]@{ top = 'block/water_still.png'; side = 'block/water_still.png'; tint = 'water' }
+    }
+    if ((-not $blockTexMap.Contains('lava')) -and (Test-Path (Join-Path $assetDir 'block/lava_still.png'))) {
+        $blockTexMap['lava'] = [ordered]@{ top = 'block/lava_still.png'; side = 'block/lava_still.png'; tint = 'none' }
+    }
+    if ((-not $blockTexMap.Contains('snow')) -and (Test-Path (Join-Path $assetDir 'block/snow.png'))) {
+        $blockTexMap['snow'] = [ordered]@{ top = 'block/snow.png'; side = 'block/snow.png'; tint = 'none' }
+    }
+    [System.IO.File]::WriteAllText((Join-Path $OutDir 'blocktex.json'), ($blockTexMap | ConvertTo-Json -Depth 3), [System.Text.UTF8Encoding]::new($false))
+    Write-Host "Textures de blocs indexées : $($blockTexMap.Count)"
     foreach ($b in $imgCache.Values) { try { $b.Dispose() } catch { } }
     Write-Host "Icônes résolues : $($iconMap.Count) / $($itemNames.Count) ; non résolues : $($unresolved.Count)"
     if ($unresolved.Count -gt 0) { Write-Host ("Non résolues : " + ($unresolved -join ', ')) }

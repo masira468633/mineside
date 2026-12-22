@@ -61,6 +61,8 @@ final class LocalServer {
 		void onSendChat(ClientSession session, String text);
 
 		void onSeedMapRequest(ClientSession session, Messages.SeedMapRequest request);
+		void onSeedStructuresRequest(ClientSession session, Messages.SeedStructuresRequest request);
+		void onSeedTerrainRequest(ClientSession session, Messages.SeedTerrainRequest request);
 
 		void onSessionClosed(ClientSession session);
 	}
@@ -308,7 +310,8 @@ final class LocalServer {
 						"MineSide", isPairingOpen(),
 						Protocol.CAP_INVENTORY | Protocol.CAP_MAP | Protocol.CAP_MAP_CAVE | Protocol.CAP_ENTITIES
 								| Protocol.CAP_CHAT | Protocol.CAP_CAVE_LAYERS | Protocol.CAP_AUTO_MARKS
-								| Protocol.CAP_SEED_MAP));
+								| Protocol.CAP_SEED_MAP | Protocol.CAP_SEED_MAP_V2 | Protocol.CAP_SEED_STRUCTURES
+								| Protocol.CAP_SEED_TERRAIN));
 				session.phase = hello.authMode() == 1 ? Phase.WAIT_AUTH : Phase.WAIT_PAIR;
 				return true;
 			}
@@ -391,6 +394,12 @@ final class LocalServer {
 					case Protocol.SEED_MAP_REQUEST -> {
 						listener.onSeedMapRequest(session, Messages.SeedMapRequest.decode(r));
 					}
+					case Protocol.SEED_STRUCTURES_REQUEST -> {
+						listener.onSeedStructuresRequest(session, Messages.SeedStructuresRequest.decode(r));
+					}
+					case Protocol.SEED_TERRAIN_REQUEST -> {
+						listener.onSeedTerrainRequest(session, Messages.SeedTerrainRequest.decode(r));
+					}
 					case Protocol.BYE -> {
 						return false;
 					}
@@ -439,6 +448,8 @@ final class LocalServer {
 			case Messages.Entities m -> m.encode(w);
 			case Messages.AutoMarks m -> m.encode(w);
 			case Messages.SeedMapTile m -> m.encode(w);
+			case Messages.SeedStructures m -> m.encode(w);
+			case Messages.SeedTerrainChunk m -> m.encode(w);
 			case Messages.SendChat m -> m.encode(w);
 			default -> throw new IllegalArgumentException("Message non encodable: " + message.getClass());
 		}

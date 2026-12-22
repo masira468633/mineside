@@ -18,6 +18,10 @@ class MapStore(context: Context) {
     private var helper = Helper(appContext)
     private val dbFile: File get() = appContext.getDatabasePath("mineside_map.db")
 
+    init {
+        runCatching { helper.setWriteAheadLoggingEnabled(true) }
+    }
+
     fun saveChunk(
         worldKey: String,
         dimension: String,
@@ -87,6 +91,8 @@ class MapStore(context: Context) {
             val db = helper.writableDatabase
             db.delete("chunks", "world = ? AND dim = ?", arrayOf(worldKey, dimension))
             db.delete("seed_tiles", "world = ? AND dim = ?", arrayOf(worldKey, dimension))
+            db.delete("seed_structures", "world = ? AND dim = ?", arrayOf(worldKey, dimension))
+            db.delete("seed_terrain", "world = ? AND dim = ?", arrayOf(worldKey, dimension))
             vacuum()
         } catch (_: Exception) {
         }
@@ -97,6 +103,8 @@ class MapStore(context: Context) {
             val db = helper.writableDatabase
             db.delete("chunks", "world = ?", arrayOf(worldKey))
             db.delete("seed_tiles", "world = ?", arrayOf(worldKey))
+            db.delete("seed_structures", "world = ?", arrayOf(worldKey))
+            db.delete("seed_terrain", "world = ?", arrayOf(worldKey))
             db.delete("waypoints", "world = ?", arrayOf(worldKey))
             vacuum()
         } catch (_: Exception) {
@@ -138,6 +146,7 @@ class MapStore(context: Context) {
                 put("qz", tile.quartZ)
                 put("qy", tile.quartY)
                 put("size", tile.size)
+                put("span", tile.spanQuarts)
                 put("seed", worldSeed)
                 put("palette", paletteBytes)
                 put("ids", tile.biomeIds.joinToString("\n"))
@@ -154,7 +163,7 @@ class MapStore(context: Context) {
         try {
             helper.readableDatabase.query(
                 "seed_tiles",
-                arrayOf("dim", "qx", "qz", "qy", "size", "palette", "ids", "indices"),
+                arrayOf("dim", "qx", "qz", "qy", "size", "palette", "ids", "indices", "span"),
                 "world = ? AND seed = ? AND dim = ?",
                 arrayOf(worldKey, worldSeed.toString(), dimension),
                 null, null, "updated ASC",
@@ -180,7 +189,9 @@ class MapStore(context: Context) {
                         null
                     } ?: continue
                     val ids = if (idsRaw.isEmpty()) emptyList() else idsRaw.split('\n')
-                    out.add(SeedTile(dim, qx, qz, qy, size, palette, ids, indices))
+                    val spanRaw = c.getInt(8)
+                    val span = if (spanRaw >= size && spanRaw <= Protocol.SEED_MAP_MAX_SPAN_QUARTS && spanRaw % size == 0) spanRaw else size
+                    out.add(SeedTile(dim, qx, qz, qy, size, palette, ids, indices, span))
                 }
             }
         } catch (_: Exception) {
@@ -189,6 +200,78 @@ class MapStore(context: Context) {
     }
 
     /** Compacte le fichier SQLite (fichiers plus légers après suppression). */
+    // ------------------------------------------------------------ carte seed (structures / terrain)
+
+    fun saveSeedStructure(worldKey: String, worldSeed: Long, dimension: String, cellX: Int, cellZ: Int, payload: ByteArray) {
+        try {
+            val cv = ContentValues().apply {
+                put("world", worldKey)
+                put("dim", dimension)
+                put("cell_x", cellX)
+                put("cell_z", cellZ)
+                put("seed", worldSeed)
+                put("payload", payload)
+                put("updated", System.currentTimeMillis())
+            }
+            helper.writableDatabase.insertWithOnConflict("seed_structures", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun loadSeedStructures(worldKey: String, worldSeed: Long, dimension: String): List<Pair<Pair<Int, Int>, ByteArray>> {
+        val out = ArrayList<Pair<Pair<Int, Int>, ByteArray>>()
+        try {
+            helper.readableDatabase.query(
+                "seed_structures", arrayOf("cell_x", "cell_z", "payload"),
+                "world = ? AND seed = ? AND dim = ?",
+                arrayOf(worldKey, worldSeed.toString(), dimension),
+                null, null, "updated ASC",
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val payload = c.getBlob(2) ?: continue
+                    out.add((c.getInt(0) to c.getInt(1)) to payload)
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
+    fun saveSeedTerrain(worldKey: String, worldSeed: Long, dimension: String, chunkX: Int, chunkZ: Int, payload: ByteArray) {
+        try {
+            val cv = ContentValues().apply {
+                put("world", worldKey)
+                put("dim", dimension)
+                put("cx", chunkX)
+                put("cz", chunkZ)
+                put("seed", worldSeed)
+                put("payload", payload)
+                put("updated", System.currentTimeMillis())
+            }
+            helper.writableDatabase.insertWithOnConflict("seed_terrain", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun loadSeedTerrain(worldKey: String, worldSeed: Long, dimension: String): List<Pair<Long, ByteArray>> {
+        val out = ArrayList<Pair<Long, ByteArray>>()
+        try {
+            helper.readableDatabase.query(
+                "seed_terrain", arrayOf("cx", "cz", "payload"),
+                "world = ? AND seed = ? AND dim = ?",
+                arrayOf(worldKey, worldSeed.toString(), dimension),
+                null, null, "updated ASC",
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val payload = c.getBlob(2) ?: continue
+                    out.add(ChunkTile.keyOf(c.getInt(0), c.getInt(1)) to payload)
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
     fun vacuum() {
         try {
             helper.writableDatabase.execSQL("VACUUM")
@@ -318,7 +401,7 @@ class MapStore(context: Context) {
         helper.close()
     }
 
-    private class Helper(context: Context) : SQLiteOpenHelper(context, "mineside_map.db", null, 4) {
+    private class Helper(context: Context) : SQLiteOpenHelper(context, "mineside_map.db", null, 5) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE IF NOT EXISTS chunks (" +
@@ -336,15 +419,32 @@ class MapStore(context: Context) {
             )
             db.execSQL("CREATE INDEX IF NOT EXISTS waypoints_world_dim ON waypoints (world, dim)")
             createSeedTable(db)
+            createSeedExtraTables(db)
         }
 
         private fun createSeedTable(db: SQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE IF NOT EXISTS seed_tiles (" +
                     "world TEXT NOT NULL, dim TEXT NOT NULL, qx INTEGER NOT NULL, qz INTEGER NOT NULL, " +
-                    "qy INTEGER NOT NULL, size INTEGER NOT NULL, seed INTEGER NOT NULL, palette BLOB NOT NULL, " +
+                    "qy INTEGER NOT NULL, size INTEGER NOT NULL, span INTEGER NOT NULL DEFAULT 0, " +
+                    "seed INTEGER NOT NULL, palette BLOB NOT NULL, " +
                     "ids TEXT NOT NULL, indices BLOB NOT NULL, updated INTEGER NOT NULL, " +
-                    "PRIMARY KEY (world, dim, qx, qz, qy, size))",
+                    "PRIMARY KEY (world, dim, qx, qz, qy, size, span))",
+            )
+        }
+
+        private fun createSeedExtraTables(db: SQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS seed_structures (" +
+                    "world TEXT NOT NULL, dim TEXT NOT NULL, cell_x INTEGER NOT NULL, cell_z INTEGER NOT NULL, " +
+                    "seed INTEGER NOT NULL, payload BLOB NOT NULL, updated INTEGER NOT NULL, " +
+                    "PRIMARY KEY (world, dim, cell_x, cell_z, seed))",
+            )
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS seed_terrain (" +
+                    "world TEXT NOT NULL, dim TEXT NOT NULL, cx INTEGER NOT NULL, cz INTEGER NOT NULL, " +
+                    "seed INTEGER NOT NULL, payload BLOB NOT NULL, updated INTEGER NOT NULL, " +
+                    "PRIMARY KEY (world, dim, cx, cz, seed))",
             )
         }
 
@@ -399,6 +499,19 @@ class MapStore(context: Context) {
             if (oldVersion < 4) {
                 // Migration v3 -> v4 : cache des tuiles de la carte seed (biomes réels par graine).
                 createSeedTable(db)
+            }
+            if (oldVersion < 5) {
+                // Migration v4 -> v5 : colonne span (LOD) dans seed_tiles + structures/terrain seed.
+                runCatching {
+                    db.execSQL("ALTER TABLE seed_tiles RENAME TO seed_tiles_v4")
+                    createSeedTable(db)
+                    db.execSQL(
+                        "INSERT OR IGNORE INTO seed_tiles (world, dim, qx, qz, qy, size, span, seed, palette, ids, indices, updated) " +
+                            "SELECT world, dim, qx, qz, qy, size, size, seed, palette, ids, indices, updated FROM seed_tiles_v4",
+                    )
+                    db.execSQL("DROP TABLE IF EXISTS seed_tiles_v4")
+                }
+                createSeedExtraTables(db)
             }
         }
     }

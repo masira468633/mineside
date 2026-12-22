@@ -47,7 +47,7 @@ En-tête = **14 octets** : magic `43 53`, `ver=0x01`, `type`, `flags`, `rsvd`, `
 
 1. **TLS** : le téléphone vérifie l'épinglage SPKI s'il existe ; sinon mode appairage (certificat accepté temporairement pour calculer le code).
 2. **C→S `HELLO`** (`0x01`) : `u8 protoMax`, `string appVersion`, `string deviceId` (UUID aléatoire stable de l'app), `string deviceName`, `u8 authMode` (`0` = nouveau terminal, `1` = jeton existant).
-3. **S→C `HELLO_ACK`** (`0x02`) : `u8 proto`, `string modVersion`, `string serverName`, `bool pairingOpen`, `u16 capabilities` (bits : bit0 carte, bit1 inventaire, bit2 événements, bit3 chat, bit4 carte grotte `CAP_MAP_CAVE`, bit5 radar d'entités `CAP_ENTITIES`, bit6 couches Y multiples `CAP_CAVE_LAYERS`, bit7 points automatiques `CAP_AUTO_MARKS`, bit8 carte seed `CAP_SEED_MAP`). Champ passé de `u8` à `u16` little-endian en P4 (octet bas écrit en premier) : un client P3 qui lit un `u8` lit l'octet bas et conserve tous ses caps, puis ignore le reliquat.
+3. **S→C `HELLO_ACK`** (`0x02`) : `u8 proto`, `string modVersion`, `string serverName`, `bool pairingOpen`, `u16 capabilities` (bits : bit0 carte, bit1 inventaire, bit2 événements, bit3 chat, bit4 carte grotte `CAP_MAP_CAVE`, bit5 radar d'entités `CAP_ENTITIES`, bit6 couches Y multiples `CAP_CAVE_LAYERS`, bit7 points automatiques `CAP_AUTO_MARKS`, bit8 carte seed `CAP_SEED_MAP`, bit9 carte seed LOD + extensions `CAP_SEED_MAP_V2`, bit10 structures déterministes `CAP_SEED_STRUCTURES`, bit11 terrain seed texturé `CAP_SEED_TERRAIN`). Champ passé de `u8` à `u16` little-endian en P4 (octet bas écrit en premier) : un client P3 qui lit un `u8` lit l'octet bas et conserve tous ses caps, puis ignore le reliquat.
 4. **Appairage** (authMode 0) — le PC doit avoir `/mineside pair` actif (fenêtre 120 s) :
    - **C→S `PAIR`** (`0x03`) : `string code` (6 chiffres), `string deviceName`.
    - Le PC vérifie : fenêtre ouverte, code correct, pas de doublon `deviceId`. Il génère un jeton `token` (32 octets aléatoires), stocke `SHA-256(deviceId || 0x00 || token)` (hexadécimal) dans `devices.json`, répond :
@@ -120,6 +120,15 @@ Liste des points automatiques découverts côté mod (mort, lit/ancre de réappa
 Tuile de biomes calculée par le PC depuis la graine réelle du serveur intégré (mêmes classes que le générateur Minecraft : `BiomeSource.createResolver(RandomState.createClimateSampler(...))`). 1 échantillon = 1 quart (4 blocs).
 `i32 requestId`, `string dimension`, `i32 quartX`, `i32 quartZ`, `i32 quartY`, `u16 size` (1–128), `u8 flags` (bit0 `SEED_MAP_UNAVAILABLE`), `varint paletteLen` (≤ 256), `paletteLen × BiomeEntry` (`string id`, `u8 r`, `u8 g`, `u8 b`), puis `size × size` octets d'indices row-major (`z * size + x`) dans la palette.
 Si `SEED_MAP_UNAVAILABLE` : palette vide, aucun octet d'indice (serveur multijoueur distant sans graine, dimension inconnue, mod sans serveur intégré). Le téléphone conserve les tuiles en base (`seed_tiles`, clé monde + graine) et les redemande à la demande ; tuile par défaut 64 quarts (256 blocs), budget PC ~25 ms/tuile.
+Queue P5 (LOD, absente en v1) : `u8 extFlags`, `u16 spanQuarts` (étendue réelle de la tuile en quarts, multiple de `size`, ≤ 4096). Le PC échantillonne `size × size` points espacés de `step = spanQuarts / size` quarts à partir de `quartX/quartZ` ; un client v1 sans queue lit le même payload et ignore le reliquat. Un `spanQuarts` invalide dans la queue est ramené à `size`.
+
+### 4.11 `SEED_STRUCTURES` — `0x1A`
+Structures déterministes d'une cellule de 512 blocs (32 chunks) calculées depuis la graine réelle (mêmes classes que le générateur : `RandomSpread`/`ConcentricRings`, `StructureSet.tryGenerateStartInChunk`, origine de dimension), hors spawners.
+`i32 requestId`, `string dimension`, `i32 cellX`, `i32 cellZ`, `u8 flags` (bit0 `SEED_STRUCTURES_UNAVAILABLE`), `varint count` (≤ 8192), puis `count × StructureEntry` : `string id` (clé registre, ex. `minecraft:village_plains`), `i32 chunkX`, `i32 chunkZ`, `i32 locateX`, `i32 locateZ` (coordonnées en blocs à afficher), `i32 minX`, `i32 minY`, `i32 minZ`, `i32 maxX`, `i32 maxY`, `i32 maxZ` (emprise en blocs). Si indisponible : `count = 0`. Le téléphone met en cache les cellules (y compris vides) en SQLite (`seed_structures`) et ignore les réponses dont le `requestId` n'est plus en vol.
+
+### 4.12 `SEED_TERRAIN` — `0x1B`
+Terrain de surface d'un chunk (colonnes réelles du générateur, sans entités/features/lumière) pour le rendu texturé à fort zoom de la carte seed ; même format de colonnes que `MAP_CHUNK`.
+`i32 requestId`, `string dimension`, `i32 chunkX`, `i32 chunkZ`, `u8 flags` (bit0 `SEED_TERRAIN_UNAVAILABLE`), `varint paletteLen` (≤ 256), `paletteLen × PaletteEntry` (`string id`, `u8 r`, `u8 g`, `u8 b`, `u8 kindFlags`), `varint biomesLen` (≤ 256), `biomesLen × BiomeEntry`, puis `256 × 6` octets de colonnes (format `MAP_CHUNK`). Si indisponible : palette/biomes vides, aucun octet de colonne. Le téléphone le stocke en `seed_terrain` (payload brut) et ne le demande qu'à fort zoom (≥ ~6 px/bloc, plafond 64 chunks).
 
 ## 5. Messages téléphone → PC
 
@@ -137,6 +146,13 @@ Options de confort côté PC (ex. afficher un HUD « téléphone connecté »), 
 
 ### 5.5 `SEED_MAP_REQUEST` — `0x24`
 `i32 requestId`, `string dimension`, `i32 quartX`, `i32 quartZ`, `i32 quartY`, `u16 size` (1–128, défaut app 64). Le PC répond par `SEED_MAP_TILE` avec le même `requestId` ; calcul hors thread client (thread `mineside-seedmap`, file FIFO). Une tuile en vol depuis > 6 s est redemandée par le téléphone. Aucune requête n'est envoyée si `CAP_SEED_MAP` est absent ou si la graine vaut `0`.
+Queue P5 (si `CAP_SEED_MAP_V2`) : `u8 extFlags`, `u16 spanQuarts` (défaut = `size` ; doit vérifier `size ≤ spanQuarts ≤ 4096` et `spanQuarts % size == 0`, sinon erreur protocolaire). L'app choisit le LOD selon l'emprise visible (64 quarts = 256 blocs au plus près, 256 quarts quasi partout, 1024 quarts dézoomé) et entretient 12–16 demandes en vol (relance à chaque réponse, debounce pan/zoom, invalidation hors vue). Le PC calcule les tuiles LOD sur 3 threads avec cache LRU (2048 entrées).
+
+### 5.6 `SEED_STRUCTURES_REQUEST` — `0x25`
+`i32 requestId`, `string dimension`, `i32 cellX`, `i32 cellZ` (cellule de 512 blocs = 32 chunks). Le PC répond par `SEED_STRUCTURES` avec le même `requestId` (thread dédié, cache LRU 256 cellules, timeout 5 s → `SEED_STRUCTURES_UNAVAILABLE`). Envoyé seulement si `CAP_SEED_STRUCTURES` est présent.
+
+### 5.7 `SEED_TERRAIN_REQUEST` — `0x26`
+`i32 requestId`, `string dimension`, `i32 chunkX`, `i32 chunkZ`. Le PC répond par `SEED_TERRAIN` avec le même `requestId` (2 workers, cache LRU 384 chunks, timeout 5 s → `SEED_TERRAIN_UNAVAILABLE`). Envoyé seulement si `CAP_SEED_TERRAIN` est présent et à fort zoom.
 
 ## 6. Débits et priorités
 

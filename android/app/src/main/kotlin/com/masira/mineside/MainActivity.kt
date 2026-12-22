@@ -25,6 +25,7 @@ class MainActivity : ComponentActivity() {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
         McAssets.init(applicationContext)
+        com.masira.mineside.map.MapTextures.init(applicationContext)
         setContent {
             MineSideTheme {
                 val vm: MineSideViewModel = viewModel()

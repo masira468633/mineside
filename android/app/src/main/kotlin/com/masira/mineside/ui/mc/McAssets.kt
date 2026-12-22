@@ -3,6 +3,11 @@ package com.masira.mineside.ui.mc
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
 import org.json.JSONObject
 import java.text.Normalizer
 import java.util.Locale
@@ -16,6 +21,10 @@ object McAssets {
     private var appContext: Context? = null
     private val cache = HashMap<String, Bitmap?>()
     private val lock = Any()
+    /** Cache LRU des badges d'entité arrondis, clé = "type@taillePx" (32/64 px). */
+    private val faceBadgeLru = object : LinkedHashMap<String, Bitmap?>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap?>?): Boolean = size > 128
+    }
 
     @Volatile
     private var lang: Map<String, String>? = null
@@ -40,6 +49,22 @@ object McAssets {
             "armor_full", "armor_half", "armor_empty",
             "food_full", "food_half", "food_empty",
         ).forEach { gui(it) }
+        prewarmEntityFaces()
+    }
+
+    private val PREWARM_ENTITIES = listOf(
+        "player", "zombie", "skeleton", "creeper", "spider", "enderman", "villager",
+        "zombie_villager", "cow", "pig", "sheep", "chicken", "wolf", "cat", "horse", "slime",
+    )
+
+    private fun prewarmEntityFaces() {
+        for (id in PREWARM_ENTITIES) {
+            try {
+                entityFace(id)
+            } catch (_: Exception) {
+                // texture absente : le fallback sera tenté à l'affichage
+            }
+        }
     }
 
     private fun open(name: String): Bitmap? {
@@ -106,7 +131,7 @@ object McAssets {
                     val tex = open(file) ?: continue
                     // Une tete speciale generee (16x16) est deja un visage pret : ne pas la recadrer avec les UV d'une texture 64x64.
                     if (file.startsWith("special/head_") && tex.width == 16 && tex.height == 16) {
-                        found = tex
+                        found = Bitmap.createScaledBitmap(tex, FACE_SIZE, FACE_SIZE, false)
                     } else {
                         found = cropFace(tex, spec.x, spec.y, spec.w, spec.h)
                     }
@@ -117,14 +142,18 @@ object McAssets {
                 // Tetes speciales generees en 16x16 (player, wither, dragon...) : deja pretes.
                 val head = open("special/head_$path.png")
                 if (head != null) {
-                    found = if (head.width == 16 && head.height == 16) head else cropFace(head, 8, 8, 8, 8)
+                    found = if (head.width == 16 && head.height == 16) {
+                        Bitmap.createScaledBitmap(head, FACE_SIZE, FACE_SIZE, false)
+                    } else {
+                        cropFace(head, 8, 8, 8, 8)
+                    }
                 }
             }
             if (found == null) {
                 for (c in entityTextureCandidates(path)) {
                     val tex = open(c) ?: continue
                     found = if (c.startsWith("special/head_") && tex.width == 16 && tex.height == 16) {
-                        tex
+                        Bitmap.createScaledBitmap(tex, FACE_SIZE, FACE_SIZE, false)
                     } else {
                         cropFace(tex, 8, 8, 8, 8)
                     }
@@ -136,16 +165,19 @@ object McAssets {
         }
     }
 
-    /** Recadre le visage (region UV du cube de tete) et le met a l'echelle 16x16 sans lissage. */
+    /** Recadre le visage (region UV du cube de tete) et le met a l'echelle 32x32 sans lissage (net sur ecrans haute densite). */
     private fun cropFace(tex: Bitmap, x: Int, y: Int, w: Int, h: Int): Bitmap? {
         if (w <= 0 || h <= 0 || tex.width < 2 || tex.height < 2) return null
         // Région entièrement dans la texture, sinon null (laisse tenter l'alias/fallback suivant).
         if (x < 0 || y < 0 || x + w > tex.width || y + h > tex.height) return null
-        val crop = Bitmap.createBitmap(tex, x, y, w, h)
-        val scaled = Bitmap.createScaledBitmap(crop, 16, 16, false)
-        if (scaled !== crop) crop.recycle()
+        val crop = if (x == 0 && y == 0 && w == tex.width && h == tex.height) tex else Bitmap.createBitmap(tex, x, y, w, h)
+        val scaled = Bitmap.createScaledBitmap(crop, FACE_SIZE, FACE_SIZE, false)
+        if (scaled !== crop && crop !== tex) crop.recycle()
         return scaled
     }
+
+    /** Cote du bitmap de visage d'entite : 32x32 (source 8x8/16x16 agrandie sans lissage). */
+    private const val FACE_SIZE = 32
 
     /** Region UV du visage (x, y, largeur, hauteur) pour chaque entite, d'apres les modeles reels du jar 26.4.1. */
     private data class FaceSpec(val file: String, val x: Int, val y: Int, val w: Int, val h: Int)

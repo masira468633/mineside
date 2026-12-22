@@ -31,6 +31,8 @@ object Protocol {
     const val ENTITIES = 0x17
     const val AUTO_MARKS = 0x18
     const val SEED_MAP_TILE = 0x19
+    const val SEED_STRUCTURES = 0x1A
+    const val SEED_TERRAIN = 0x1B
 
     // Commandes téléphone -> PC
     const val SET_SUBSCRIPTIONS = 0x20
@@ -38,6 +40,8 @@ object Protocol {
     const val SET_OPTIONS = 0x22
     const val SEND_CHAT = 0x23
     const val SEED_MAP_REQUEST = 0x24
+    const val SEED_STRUCTURES_REQUEST = 0x25
+    const val SEED_TERRAIN_REQUEST = 0x26
 
     // Codes d'erreur
     const val ERR_PROTOCOL_UNSUPPORTED = 1
@@ -60,6 +64,9 @@ object Protocol {
     const val CAP_CAVE_LAYERS = 64
     const val CAP_AUTO_MARKS = 128
     const val CAP_SEED_MAP = 256
+    const val CAP_SEED_MAP_V2 = 512
+    const val CAP_SEED_STRUCTURES = 1024
+    const val CAP_SEED_TERRAIN = 2048
 
     // Masques REQUEST_SYNC
     const val SYNC_WORLD = 1
@@ -130,6 +137,11 @@ object Protocol {
     const val SEED_MAP_DEFAULT_SIZE = 64
     const val SEED_MAP_UNAVAILABLE = 1
     const val SEED_MAP_MAX_PALETTE = 256
+    const val SEED_MAP_MAX_SPAN_QUARTS = 4096
+    const val SEED_STRUCTURE_CELL_BLOCKS = 512
+    const val SEED_STRUCTURES_UNAVAILABLE = 1
+    const val SEED_TERRAIN_UNAVAILABLE = 1
+    const val SEED_TERRAIN_MAX_PALETTE = 256
 
     // Index des slots utiles (vanilla)
     const val SLOT_CRAFT = 0

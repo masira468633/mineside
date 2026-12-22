@@ -28,6 +28,11 @@ import com.masira.mineside.protocol.Messages.MarkEntry;
 import com.masira.mineside.protocol.Messages.MapChunk;
 import com.masira.mineside.protocol.Messages.PaletteEntry;
 import com.masira.mineside.protocol.Messages.SeedMapRequest;
+import com.masira.mineside.protocol.Messages.SeedStructures;
+import com.masira.mineside.protocol.Messages.SeedStructuresRequest;
+import com.masira.mineside.protocol.Messages.SeedTerrainChunk;
+import com.masira.mineside.protocol.Messages.SeedTerrainRequest;
+import com.masira.mineside.protocol.Messages.StructureEntry;
 import com.masira.mineside.protocol.Messages.SeedMapTile;
 import com.masira.mineside.protocol.Messages.SendChat;
 import com.masira.mineside.protocol.Messages.Effect;
@@ -302,22 +307,76 @@ public class ProtocolTest {
 		SeedMapRequest req = new SeedMapRequest(7, "minecraft:overworld", 16, -8, 16, 4);
 		w = new PayloadWriter();
 		req.encode(w);
-		assertEquals("0000000700136d696e6563726166743a6f766572776f726c6400000010fffffff8000000100004",
+		assertEquals("0000000700136d696e6563726166743a6f766572776f726c6400000010fffffff8000000100004000004",
 				FrameCodec.hex(w.toByteArray()));
 		assertEquals(req, roundTrip(Protocol.SEED_MAP_REQUEST, w.toByteArray(), SeedMapRequest::decode));
+		// Compatibilite v1 : payload sans queue (extFlags/spanQuarts) => span = size.
+		SeedMapRequest legacyReq = SeedMapRequest.decode(new PayloadReader(FrameCodec.unhex(
+				"0000000700136d696e6563726166743a6f766572776f726c6400000010fffffff8000000100004")));
+		assertEquals(new SeedMapRequest(7, "minecraft:overworld", 16, -8, 16, 4, 0, 4), legacyReq);
+
+		SeedMapRequest lodReq = new SeedMapRequest(9, "minecraft:overworld", -64, 128, 16, 64, 1, 256);
+		w = new PayloadWriter();
+		lodReq.encode(w);
+		assertEquals(lodReq, roundTrip(Protocol.SEED_MAP_REQUEST, w.toByteArray(), SeedMapRequest::decode));
+		try {
+			SeedMapRequest.decode(new PayloadReader(FrameCodec.unhex(
+					"0000000700136d696e6563726166743a6f766572776f726c6400000010fffffff8000000100004000003")));
+			fail("span non multiple de size accepte");
+		} catch (ProtocolException expected) {
+			// ok
+		}
 
 		List<BiomeEntry> palette = List.of(new BiomeEntry("minecraft:plains", 1, 2, 3));
 		SeedMapTile tile = new SeedMapTile(7, "minecraft:overworld", 16, -8, 16, 2, 0, palette,
-				new byte[] {0, 0, 0, 1});
+				new byte[] {0, 0, 0, 1}, 0, 8);
 		w = new PayloadWriter();
 		tile.encode(w);
 		assertEquals(tile, roundTrip(Protocol.SEED_MAP_TILE, w.toByteArray(), SeedMapTile::decode));
+		// Compatibilite v1 : payload sans queue => span = size.
+		PayloadWriter lw = new PayloadWriter();
+		lw.writeI32(7).writeString("minecraft:overworld").writeI32(16).writeI32(-8).writeI32(16).writeU16(2).writeU8(0);
+		lw.writeVarInt(1);
+		palette.get(0).encode(lw);
+		lw.writeRaw(new byte[] {0, 0, 0, 1});
+		SeedMapTile legacyTile = SeedMapTile.decode(new PayloadReader(lw.toByteArray()));
+		assertEquals(new SeedMapTile(7, "minecraft:overworld", 16, -8, 16, 2, 0, palette,
+				new byte[] {0, 0, 0, 1}), legacyTile);
+		assertEquals(2, legacyTile.spanQuarts());
 
 		SeedMapTile unavailable = new SeedMapTile(8, "minecraft:overworld", 0, 0, 16, 2,
 				Protocol.SEED_MAP_UNAVAILABLE, List.of(), new byte[0]);
 		w = new PayloadWriter();
 		unavailable.encode(w);
 		assertEquals(unavailable, roundTrip(Protocol.SEED_MAP_TILE, w.toByteArray(), SeedMapTile::decode));
+
+		SeedStructuresRequest sreq = new SeedStructuresRequest(11, "minecraft:overworld", -2, 3);
+		w = new PayloadWriter();
+		sreq.encode(w);
+		assertEquals(sreq, roundTrip(Protocol.SEED_STRUCTURES_REQUEST, w.toByteArray(), SeedStructuresRequest::decode));
+		SeedStructures structs = new SeedStructures(11, "minecraft:overworld", -2, 3, 0, List.of(
+				new StructureEntry("minecraft:village_plains", 12, -48, 198, -756, 180, 60, -780, 230, 90, -730)));
+		w = new PayloadWriter();
+		structs.encode(w);
+		assertEquals(structs, roundTrip(Protocol.SEED_STRUCTURES, w.toByteArray(), SeedStructures::decode));
+
+		SeedTerrainRequest treq = new SeedTerrainRequest(12, "minecraft:overworld", 5, -6);
+		w = new PayloadWriter();
+		treq.encode(w);
+		assertEquals(treq, roundTrip(Protocol.SEED_TERRAIN_REQUEST, w.toByteArray(), SeedTerrainRequest::decode));
+		byte[] cols = new byte[Protocol.MAP_COLUMNS * Protocol.MAP_COLUMN_BYTES];
+		cols[0] = 0x40;
+		SeedTerrainChunk terrain = new SeedTerrainChunk(12, "minecraft:overworld", 5, -6, 0,
+				List.of(new PaletteEntry("minecraft:grass_block", 1, 2, 3, 0)), palette, cols);
+		w = new PayloadWriter();
+		terrain.encode(w);
+		SeedTerrainChunk decodedTerrain = roundTrip(Protocol.SEED_TERRAIN, w.toByteArray(),
+				SeedTerrainChunk::decode);
+		assertEquals(12, decodedTerrain.requestId());
+		assertEquals(5, decodedTerrain.chunkX());
+		assertEquals(-6, decodedTerrain.chunkZ());
+		assertEquals(1, decodedTerrain.palette().size());
+		assertEquals(0x40, decodedTerrain.columns()[0]);
 
 		try {
 			SeedMapRequest.decode(new PayloadReader(FrameCodec.unhex(

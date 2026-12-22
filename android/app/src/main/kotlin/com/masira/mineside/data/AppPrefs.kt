@@ -64,6 +64,7 @@ class AppPrefs(context: Context) {
     var mapFrameColor: Int get() = sp.getInt("map_frame_color", 0xFFFFFFFF.toInt()); set(v) = sp.edit().putInt("map_frame_color", v).apply()
     var mapHideInMenus: Boolean get() = sp.getBoolean("map_hide_menus", false); set(v) = sp.edit().putBoolean("map_hide_menus", v).apply()
     var mapPreviewTerrain: Boolean get() = sp.getBoolean("map_preview", true); set(v) = sp.edit().putBoolean("map_preview", v).apply()
+    var minimapBlocks: Int get() = sp.getInt("minimap_blocks", 128); set(v) = sp.edit().putInt("minimap_blocks", v).apply()
     var radarPlayers: Boolean get() = sp.getBoolean("radar_players", true); set(v) = sp.edit().putBoolean("radar_players", v).apply()
     var radarHostiles: Boolean get() = sp.getBoolean("radar_hostiles", true); set(v) = sp.edit().putBoolean("radar_hostiles", v).apply()
     var radarPassives: Boolean get() = sp.getBoolean("radar_passives", true); set(v) = sp.edit().putBoolean("radar_passives", v).apply()

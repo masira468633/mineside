@@ -13,7 +13,10 @@ import com.masira.mineside.map.MapStore
 import com.masira.mineside.map.MapUi
 import com.masira.mineside.map.RadarSettings
 import com.masira.mineside.map.SeedKey
+import com.masira.mineside.map.SeedStructure
 import com.masira.mineside.map.SeedTile
+import com.masira.mineside.map.seedTerrainKey
+import com.masira.mineside.map.seedTerrainTile
 import com.masira.mineside.map.Waypoint
 import com.masira.mineside.map.WaypointLogic
 import com.masira.mineside.map.WaypointSet
@@ -161,6 +164,14 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
     private var seedNextRequestId = 1
     private val seedPending = HashMap<Int, Pair<SeedKey, Long>>()
     private val seedLoadedDims = HashSet<String>()
+    private val seedStructPending = HashMap<Int, Pair<String, Long>>()
+    private val seedTerrainPending = HashMap<Int, Pair<String, Long>>()
+    private val seedStructFailed = HashSet<String>()
+    private val seedTerrainFailed = HashSet<String>()
+    private var seedViewportJob: Job? = null
+    private var seedRefillJob: Job? = null
+    @Volatile
+    private var lastSeedViewport: SeedViewport? = null
     // Réponses SEED_MAP_UNAVAILABLE consécutives : au-delà de 3, on affiche l'indisponibilité réelle
     // (un échec isolé peut être transitoire : serveur intégré pas prêt, exception de calcul).
     private var seedUnavailableStreak = 0
@@ -331,6 +342,7 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         frameColorArgb = prefs.mapFrameColor,
         hideInMenus = prefs.mapHideInMenus,
         previewTerrain = prefs.mapPreviewTerrain,
+        minimapBlocks = prefs.minimapBlocks.coerceIn(64, 384),
     )
 
     private fun persistAppearance(a: MapAppearance) {
@@ -343,6 +355,7 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         prefs.mapFrameColor = a.frameColorArgb
         prefs.mapHideInMenus = a.hideInMenus
         prefs.mapPreviewTerrain = a.previewTerrain
+        prefs.minimapBlocks = a.minimapBlocks.coerceIn(64, 384)
     }
 
     private fun currentRadar() = RadarSettings(
@@ -370,6 +383,7 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                 minimapSize = it.minimapSize.coerceIn(0.7f, 1f),
                 opacity = it.opacity.coerceIn(0.25f, 1f),
                 textScale = it.textScale.coerceIn(0.7f, 1.6f),
+                minimapBlocks = it.minimapBlocks.coerceIn(64, 384),
             )
         }
         persistAppearance(next)
@@ -460,12 +474,20 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
             loadedSeedTag = seedTag
             synchronized(seedLock) {
                 seedPending.clear()
+                seedStructPending.clear()
+                seedStructFailed.clear()
+                seedTerrainPending.clear()
+                seedTerrainFailed.clear()
+                lastSeedViewport = null
                 seedLoadedDims.clear()
                 seedUnavailableStreak = 0
             }
             _mapState.update {
                 it.copy(
                     seedTiles = emptyMap(),
+                    seedStructures = emptyMap(),
+                    seedStructureCells = emptySet(),
+                    seedTerrain = emptyMap(),
                     seedUnavailable = wKey.isNotBlank() && wSeed == 0L,
                     revision = it.revision + 1,
                 )
@@ -505,6 +527,8 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
             } else {
                 emptyList()
             }
+            val storedStructs = if (wSeed != 0L) mapStore.loadSeedStructures(wKey, wSeed, dim) else emptyList()
+            val storedTerrain = if (wSeed != 0L) mapStore.loadSeedTerrain(wKey, wSeed, dim) else emptyList()
             val stats = mapStore.stats()
             _mapState.update { st ->
                 if (seq != loadSeq) return@update st
@@ -516,10 +540,27 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                     storedSeed.forEach { m[it.key] = it }
                     m
                 }
+                val mergedStructs = HashMap(st.seedStructures)
+                val cells = HashSet(st.seedStructureCells)
+                for ((cell, payload) in storedStructs) {
+                    val msg = runCatching { Messages.SeedStructures.decode(PayloadReader(payload)) }.getOrNull() ?: continue
+                    if (msg.flags and Protocol.SEED_STRUCTURES_UNAVAILABLE != 0) continue
+                    val key = "${msg.dimension}|${msg.cellX}|${msg.cellZ}"
+                    mergedStructs[key] = msg.structures.map { SeedStructure.from(it) }
+                    cells.add(key)
+                }
+                val mergedTerrain = HashMap(st.seedTerrain)
+                for ((chunkKey, payload) in storedTerrain) {
+                    val msg = runCatching { Messages.SeedTerrainChunk.decode(PayloadReader(payload)) }.getOrNull() ?: continue
+                    if (msg.flags and Protocol.SEED_TERRAIN_UNAVAILABLE != 0) continue
+                    if (msg.columns.size < Protocol.MAP_COLUMNS * Protocol.MAP_COLUMN_BYTES) continue
+                    mergedTerrain[seedTerrainKey(msg.dimension, msg.chunkX, msg.chunkZ)] = seedTerrainTile(msg)
+                }
                 st.copy(
                     chunks = merged, waypoints = ways, waypointSets = buildSets(ways, st.waypointSets),
                     storedChunks = stats.first, storeBytes = stats.second,
-                    seedTiles = mergedSeed, revision = st.revision + 1,
+                    seedTiles = mergedSeed, seedStructures = mergedStructs, seedStructureCells = cells,
+                    seedTerrain = mergedTerrain, revision = st.revision + 1,
                 )
             }
         }
@@ -539,20 +580,43 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         }
         viewModelScope.launch(Dispatchers.IO) {
             val loaded = mapStore.loadSeedTiles(wKey, wSeed, dimension)
-            if (loaded.isEmpty()) return@launch
+            val loadedStructs = mapStore.loadSeedStructures(wKey, wSeed, dimension)
+            val loadedTerrain = mapStore.loadSeedTerrain(wKey, wSeed, dimension)
+            if (loaded.isEmpty() && loadedStructs.isEmpty() && loadedTerrain.isEmpty()) return@launch
             _mapState.update { st ->
                 val w = _state.value.world
                 if (w?.worldKey != wKey || w.seed != wSeed) return@update st
                 val merged = HashMap(st.seedTiles)
                 loaded.forEach { merged[it.key] = it }
-                st.copy(seedTiles = merged, revision = st.revision + 1)
+                val structs = HashMap(st.seedStructures)
+                val cells = HashSet(st.seedStructureCells)
+                for ((cell, payload) in loadedStructs) {
+                    val msg = runCatching { Messages.SeedStructures.decode(PayloadReader(payload)) }.getOrNull() ?: continue
+                    if (msg.flags and Protocol.SEED_STRUCTURES_UNAVAILABLE != 0) continue
+                    val key = "${msg.dimension}|${msg.cellX}|${msg.cellZ}"
+                    structs[key] = msg.structures.map { SeedStructure.from(it) }
+                    cells.add(key)
+                }
+                val terrain = HashMap(st.seedTerrain)
+                for ((chunkKey, payload) in loadedTerrain) {
+                    val msg = runCatching { Messages.SeedTerrainChunk.decode(PayloadReader(payload)) }.getOrNull() ?: continue
+                    if (msg.flags and Protocol.SEED_TERRAIN_UNAVAILABLE != 0) continue
+                    if (msg.columns.size < Protocol.MAP_COLUMNS * Protocol.MAP_COLUMN_BYTES) continue
+                    terrain[seedTerrainKey(msg.dimension, msg.chunkX, msg.chunkZ)] = seedTerrainTile(msg)
+                }
+                st.copy(
+                    seedTiles = merged, seedStructures = structs, seedStructureCells = cells,
+                    seedTerrain = terrain, revision = st.revision + 1,
+                )
             }
         }
     }
 
     /**
-     * Demande au PC les tuiles de biomes réelles (64 quarts = 256 blocs) couvrant la zone visible.
-     * Les tuiles déjà en mémoire/base ou en cours de calcul sont ignorées ; limité aux plus proches du centre.
+     * Demande au PC les tuiles de biomes réelles couvrant la zone visible (LOD continu selon l'emprise :
+     * 64 quarts = 256 blocs au plus près, 256 quarts puis 1024 quarts dézoomé), ainsi que les structures
+     * déterministes (cellules de 512 blocs) et le terrain texturé (chunks) à fort zoom.
+     * Les demandes suivent un debounce ; la file est ré-alimentée à chaque réponse.
      */
     fun ensureSeedTiles(
         dimension: String,
@@ -561,10 +625,36 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         maxBlockX: Double,
         maxBlockZ: Double,
         quartY: Int = SEED_MAP_QUART_Y,
+        pxPerBlock: Float = 0f,
     ) {
+        val x0 = minOf(minBlockX, maxBlockX)
+        val x1 = maxOf(minBlockX, maxBlockX)
+        val z0 = minOf(minBlockZ, maxBlockZ)
+        val z1 = maxOf(minBlockZ, maxBlockZ)
+        synchronized(seedLock) {
+            lastSeedViewport = SeedViewport(dimension, x0, z0, x1, z1, quartY, pxPerBlock)
+        }
+        seedViewportJob?.cancel()
+        seedViewportJob = viewModelScope.launch {
+            delay(SEED_DEBOUNCE_MS)
+            requestSeedViewport()
+        }
+    }
+
+    /** Relance immédiate (courte temporisation) après réception d'une réponse pour entretenir la file en vol. */
+    private fun scheduleSeedRefill() {
+        seedRefillJob?.cancel()
+        seedRefillJob = viewModelScope.launch {
+            delay(SEED_REFILL_DELAY_MS)
+            requestSeedViewport()
+        }
+    }
+
+    private fun requestSeedViewport() {
+        val vp = synchronized(seedLock) { lastSeedViewport } ?: return
         val stateNow = _state.value
         val world = stateNow.world ?: return
-        if (dimension.isBlank()) return
+        if (vp.dimension.isBlank()) return
         if (world.seed == 0L) {
             if (!_mapState.value.seedUnavailable) {
                 _mapState.update { it.copy(seedUnavailable = true, revision = it.revision + 1) }
@@ -574,68 +664,231 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         if (_mapState.value.seedUnavailable) return
         if (!sessionIsReady()) return
         if ((stateNow.capabilities and Protocol.CAP_SEED_MAP) == 0) return
-        ensureSeedStoredLoaded(dimension)
+        ensureSeedStoredLoaded(vp.dimension)
+        val v2 = (stateNow.capabilities and Protocol.CAP_SEED_MAP_V2) != 0
         val size = Protocol.SEED_MAP_DEFAULT_SIZE
-        val tileBlocks = size * 4
-        val x0 = minOf(minBlockX, maxBlockX)
-        val x1 = maxOf(minBlockX, maxBlockX)
-        val z0 = minOf(minBlockZ, maxBlockZ)
-        val z1 = maxOf(minBlockZ, maxBlockZ)
-        val centerX = (x0 + x1) / 2.0
-        val centerZ = (z0 + z1) / 2.0
-        val ctx = floor(centerX / tileBlocks).toInt()
-        val ctz = floor(centerZ / tileBlocks).toInt()
-        val txMin = maxOf(floor(x0 / tileBlocks).toInt(), ctx - SEED_MAX_SCAN_RADIUS)
-        val txMax = minOf(floor(x1 / tileBlocks).toInt(), ctx + SEED_MAX_SCAN_RADIUS)
-        val tzMin = maxOf(floor(z0 / tileBlocks).toInt(), ctz - SEED_MAX_SCAN_RADIUS)
-        val tzMax = minOf(floor(z1 / tileBlocks).toInt(), ctz + SEED_MAX_SCAN_RADIUS)
-        if (txMin > txMax || tzMin > tzMax) return
-        val tiles = _mapState.value.seedTiles
+        val viewBlocks = maxOf(vp.x1 - vp.x0, vp.z1 - vp.z0)
+        val span = if (!v2) size else when {
+            viewBlocks <= SEED_LOD0_MAX_BLOCKS -> size
+            viewBlocks <= SEED_LOD1_MAX_BLOCKS -> size * 4
+            else -> size * 16
+        }.coerceAtMost(Protocol.SEED_MAP_MAX_SPAN_QUARTS)
+        val tileBlocks = span * 4
+        val centerX = (vp.x0 + vp.x1) / 2.0
+        val centerZ = (vp.z0 + vp.z1) / 2.0
+        val qx0 = floor(vp.x0 / 4.0).toInt()
+        val qx1 = floor(vp.x1 / 4.0).toInt()
+        val qz0 = floor(vp.z0 / 4.0).toInt()
+        val qz1 = floor(vp.z1 / 4.0).toInt()
+        var txMin = Math.floorDiv(qx0, span)
+        var txMax = Math.floorDiv(qx1, span)
+        var tzMin = Math.floorDiv(qz0, span)
+        var tzMax = Math.floorDiv(qz1, span)
+        if (txMax - txMin >= SEED_MAX_TILES_PER_VIEW) {
+            val ctx = Math.floorDiv(floor(centerX / 4.0).toInt(), span)
+            txMin = maxOf(txMin, ctx - SEED_MAX_TILES_PER_VIEW / 2)
+            txMax = minOf(txMax, ctx + SEED_MAX_TILES_PER_VIEW / 2)
+        }
+        if (tzMax - tzMin >= SEED_MAX_TILES_PER_VIEW) {
+            val ctz = Math.floorDiv(floor(centerZ / 4.0).toInt(), span)
+            tzMin = maxOf(tzMin, ctz - SEED_MAX_TILES_PER_VIEW / 2)
+            tzMax = minOf(tzMax, ctz + SEED_MAX_TILES_PER_VIEW / 2)
+        }
+        if (txMin <= txMax && tzMin <= tzMax) {
+            val tiles = _mapState.value.seedTiles
+            val now = System.currentTimeMillis()
+            val batch = ArrayList<Pair<Int, SeedKey>>()
+            val inFlight = if (v2) SEED_MAX_IN_FLIGHT_V2 else SEED_MAX_IN_FLIGHT
+            val perCall = if (v2) SEED_REQUESTS_PER_CALL_V2 else SEED_REQUESTS_PER_CALL
+            synchronized(seedLock) {
+                val it = seedPending.entries.iterator()
+                while (it.hasNext()) {
+                    val e = it.next()
+                    val key = e.value.first
+                    if (now - e.value.second > SEED_REQUEST_TIMEOUT_MS) {
+                        it.remove()
+                        continue
+                    }
+                    // Invalidation hors viewport ou changement de LOD : la réponse tardive sera ignorée.
+                    if (key.dimension == vp.dimension && (key.spanQuarts != span || !viewportOverlaps(vp, key))) {
+                        it.remove()
+                    }
+                }
+                val pendingKeys = HashSet<SeedKey>()
+                seedPending.values.forEach { pendingKeys.add(it.first) }
+                val candidates = ArrayList<SeedKey>()
+                for (tz in tzMin..tzMax) {
+                    for (tx in txMin..txMax) {
+                        val key = SeedKey(vp.dimension, tx * span, tz * span, vp.quartY, size, span)
+                        if (!viewportOverlaps(vp, key) || key in tiles || key in pendingKeys) continue
+                        val bx = key.quartX * 4
+                        val bz = key.quartZ * 4
+                        if (bx + tileBlocks <= vp.x0 - 128 || bx >= vp.x1 + 128 ||
+                            bz + tileBlocks <= vp.z0 - 128 || bz >= vp.z1 + 128
+                        ) continue
+                        candidates.add(key)
+                    }
+                }
+                candidates.sortBy { k ->
+                    val dx = (k.quartX * 4 + tileBlocks / 2.0) - centerX
+                    val dz = (k.quartZ * 4 + tileBlocks / 2.0) - centerZ
+                    dx * dx + dz * dz
+                }
+                val budget = (inFlight - seedPending.size).coerceAtLeast(0).coerceAtMost(perCall)
+                for (i in 0 until minOf(budget, candidates.size)) {
+                    val key = candidates[i]
+                    val rid = seedNextRequestId++
+                    seedPending[rid] = key to now
+                    batch.add(rid to key)
+                }
+            }
+            if (batch.isNotEmpty()) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    for ((rid, key) in batch) {
+                        if (!sessionIsReady()) {
+                            synchronized(seedLock) { seedPending.remove(rid) }
+                            continue
+                        }
+                        send(Protocol.SEED_MAP_REQUEST) { w ->
+                            Messages.SeedMapRequest(
+                                rid, key.dimension, key.quartX, key.quartZ, key.quartY,
+                                size, 0, key.spanQuarts,
+                            ).encode(w)
+                        }
+                        if (!sessionIsReady()) {
+                            synchronized(seedLock) { seedPending.remove(rid) }
+                        }
+                    }
+                }
+            }
+        }
+        if (v2 && (stateNow.capabilities and Protocol.CAP_SEED_STRUCTURES) != 0) requestSeedStructures(vp)
+        if (v2 && (stateNow.capabilities and Protocol.CAP_SEED_TERRAIN) != 0) requestSeedTerrain(vp)
+    }
+
+    /** Structures déterministes : cellules de 512 blocs couvrant la vue (marge d'une demi-cellule). */
+    private fun requestSeedStructures(vp: SeedViewport) {
+        if (_mapState.value.seedUnavailable) return
+        val st = _mapState.value
+        val cell = Protocol.SEED_STRUCTURE_CELL_BLOCKS
+        val margin = cell / 2
+        val cxMin = Math.floorDiv(floor(vp.x0 - margin).toInt(), cell)
+        val cxMax = Math.floorDiv(floor(vp.x1 + margin).toInt(), cell)
+        val czMin = Math.floorDiv(floor(vp.z0 - margin).toInt(), cell)
+        val czMax = Math.floorDiv(floor(vp.z1 + margin).toInt(), cell)
+        val centerX = (vp.x0 + vp.x1) / 2.0
+        val centerZ = (vp.z0 + vp.z1) / 2.0
         val now = System.currentTimeMillis()
-        val batch = ArrayList<Pair<Int, SeedKey>>()
+        val batch = ArrayList<Pair<Int, SeedStructReq>>()
         synchronized(seedLock) {
-            val it = seedPending.entries.iterator()
+            val it = seedStructPending.entries.iterator()
             while (it.hasNext()) {
                 val e = it.next()
                 if (now - e.value.second > SEED_REQUEST_TIMEOUT_MS) it.remove()
             }
-            val pendingKeys = HashSet<SeedKey>()
-            seedPending.values.forEach { pendingKeys.add(it.first) }
-            val candidates = ArrayList<SeedKey>()
-            for (tz in tzMin..tzMax) {
-                for (tx in txMin..txMax) {
-                    val key = SeedKey(dimension, tx * size, tz * size, quartY)
-                    if (key in tiles || key in pendingKeys) continue
-                    candidates.add(key)
+            val pendingKeys = HashSet<String>()
+            seedStructPending.values.forEach { pendingKeys.add(it.first) }
+            val candidates = ArrayList<Pair<Int, Int>>()
+            for (cz in czMin..czMax) {
+                for (cx in cxMin..cxMax) {
+                    val key = "${vp.dimension}|$cx|$cz"
+                    if (key in st.seedStructureCells || key in seedStructFailed || key in pendingKeys) continue
+                    candidates.add(cx to cz)
                 }
             }
-            candidates.sortBy { k ->
-                val dx = (k.quartX * 4 + tileBlocks / 2.0) - centerX
-                val dz = (k.quartZ * 4 + tileBlocks / 2.0) - centerZ
+            candidates.sortBy { (cx, cz) ->
+                val dx = (cx * cell + cell / 2.0) - centerX
+                val dz = (cz * cell + cell / 2.0) - centerZ
                 dx * dx + dz * dz
             }
-            val budget = (SEED_MAX_IN_FLIGHT - seedPending.size)
+            val budget = (SEED_STRUCT_IN_FLIGHT - seedStructPending.size)
                 .coerceAtLeast(0)
-                .coerceAtMost(SEED_REQUESTS_PER_CALL)
+                .coerceAtMost(SEED_STRUCT_PER_CALL)
+                .coerceAtMost(SEED_STRUCT_MAX_CELLS_PER_VIEW)
             for (i in 0 until minOf(budget, candidates.size)) {
-                val key = candidates[i]
+                val (cx, cz) = candidates[i]
                 val rid = seedNextRequestId++
-                seedPending[rid] = key to now
-                batch.add(rid to key)
+                seedStructPending[rid] = "${vp.dimension}|$cx|$cz" to now
+                batch.add(rid to SeedStructReq(vp.dimension, cx, cz))
             }
         }
         if (batch.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
-            for ((rid, key) in batch) {
+            for ((rid, req) in batch) {
                 if (!sessionIsReady()) {
-                    synchronized(seedLock) { seedPending.remove(rid) }
+                    synchronized(seedLock) { seedStructPending.remove(rid) }
                     continue
                 }
-                send(Protocol.SEED_MAP_REQUEST) { w ->
-                    Messages.SeedMapRequest(rid, key.dimension, key.quartX, key.quartZ, key.quartY, size).encode(w)
+                send(Protocol.SEED_STRUCTURES_REQUEST) { w ->
+                    Messages.SeedStructuresRequest(rid, req.dimension, req.cellX, req.cellZ).encode(w)
                 }
                 if (!sessionIsReady()) {
-                    synchronized(seedLock) { seedPending.remove(rid) }
+                    synchronized(seedLock) { seedStructPending.remove(rid) }
+                }
+            }
+        }
+    }
+
+    /** Terrain de surface (vraies textures de blocs) : uniquement à fort zoom (pixels par bloc >= seuil). */
+    private fun requestSeedTerrain(vp: SeedViewport) {
+        if (vp.pxPerBlock < SEED_TERRAIN_MIN_PPB) return
+        if (_mapState.value.seedUnavailable) return
+        val st = _mapState.value
+        val cxMin = Math.floorDiv(floor(vp.x0).toInt(), 16)
+        val cxMax = Math.floorDiv(floor(vp.x1).toInt(), 16)
+        val czMin = Math.floorDiv(floor(vp.z0).toInt(), 16)
+        val czMax = Math.floorDiv(floor(vp.z1).toInt(), 16)
+        val centerX = (vp.x0 + vp.x1) / 2.0
+        val centerZ = (vp.z0 + vp.z1) / 2.0
+        val now = System.currentTimeMillis()
+        val batch = ArrayList<Pair<Int, SeedTerrainReq>>()
+        synchronized(seedLock) {
+            val it = seedTerrainPending.entries.iterator()
+            while (it.hasNext()) {
+                val e = it.next()
+                if (now - e.value.second > SEED_REQUEST_TIMEOUT_MS) it.remove()
+            }
+            val pendingKeys = HashSet<String>()
+            seedTerrainPending.values.forEach { pendingKeys.add(it.first) }
+            val candidates = ArrayList<Pair<Int, Int>>()
+            for (cz in czMin..czMax) {
+                for (cx in cxMin..cxMax) {
+                    val key = seedTerrainKey(vp.dimension, cx, cz)
+                    if (key in st.seedTerrain || key in seedTerrainFailed || key in pendingKeys) continue
+                    candidates.add(cx to cz)
+                }
+            }
+            candidates.sortBy { (cx, cz) ->
+                val dx = (cx * 16 + 8.0) - centerX
+                val dz = (cz * 16 + 8.0) - centerZ
+                dx * dx + dz * dz
+            }
+            val dimPrefix = "${vp.dimension}|"
+            val loaded = st.seedTerrain.keys.count { it.startsWith(dimPrefix) }
+            val remaining = (SEED_TERRAIN_MAX_CHUNKS - loaded - pendingKeys.size).coerceAtLeast(0)
+            val budget = (SEED_TERRAIN_IN_FLIGHT - seedTerrainPending.size)
+                .coerceAtLeast(0)
+                .coerceAtMost(SEED_TERRAIN_PER_CALL)
+                .coerceAtMost(remaining)
+            for (i in 0 until minOf(budget, candidates.size)) {
+                val (cx, cz) = candidates[i]
+                val rid = seedNextRequestId++
+                seedTerrainPending[rid] = seedTerrainKey(vp.dimension, cx, cz) to now
+                batch.add(rid to SeedTerrainReq(vp.dimension, cx, cz))
+            }
+        }
+        if (batch.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            for ((rid, req) in batch) {
+                if (!sessionIsReady()) {
+                    synchronized(seedLock) { seedTerrainPending.remove(rid) }
+                    continue
+                }
+                send(Protocol.SEED_TERRAIN_REQUEST) { w ->
+                    Messages.SeedTerrainRequest(rid, req.dimension, req.chunkX, req.chunkZ).encode(w)
+                }
+                if (!sessionIsReady()) {
+                    synchronized(seedLock) { seedTerrainPending.remove(rid) }
                 }
             }
         }
@@ -986,7 +1239,9 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         val worldKey = world.worldKey
         val dimension = world.dimension
         viewModelScope.launch(Dispatchers.IO) {
-            synchronized(seedLock) { seedPending.clear() }
+            synchronized(seedLock) {
+                seedPending.clear(); seedStructPending.clear(); seedStructFailed.clear(); seedTerrainPending.clear(); seedTerrainFailed.clear()
+            }
             if (wholeWorld) mapStore.clearWorld(worldKey) else mapStore.clearDimension(worldKey, dimension)
             synchronized(seedLock) {
                 if (wholeWorld) seedLoadedDims.removeAll { it.startsWith("$worldKey|") }
@@ -1038,7 +1293,10 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
             if (ok) {
                 loadedMapKey = null
                 loadedSeedTag = ""
-                synchronized(seedLock) { seedPending.clear(); seedLoadedDims.clear(); seedUnavailableStreak = 0 }
+                synchronized(seedLock) {
+                    seedPending.clear(); seedStructPending.clear(); seedStructFailed.clear(); seedTerrainPending.clear(); seedTerrainFailed.clear()
+                    seedLoadedDims.clear(); seedUnavailableStreak = 0
+                }
                 withContext(Dispatchers.Main) { reloadLayer(force = true) }
                 addLog("Carte restaurée depuis la sauvegarde")
                 _state.update { it.copy(notice = "Carte restaurée depuis la sauvegarde") }
@@ -1458,6 +1716,8 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                             if (streak == 3) {
                                 addLog("Carte seed indisponible : graine inaccessible (multijoueur ou mod ancien)")
                             }
+                        } else {
+                            scheduleSeedRefill()
                         }
                         return
                     }
@@ -1471,6 +1731,53 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                     viewModelScope.launch(Dispatchers.IO) {
                         mapStore.saveSeedTile(world.worldKey, world.seed, tile)
                     }
+                    scheduleSeedRefill()
+                }
+                Protocol.SEED_STRUCTURES -> {
+                    val msg = Messages.SeedStructures.decode(r)
+                    val expected = synchronized(seedLock) { seedStructPending.remove(msg.requestId)?.first }
+                    if (expected == null) return
+                    if (msg.flags and Protocol.SEED_STRUCTURES_UNAVAILABLE != 0) {
+                        val key = "${msg.dimension}|${msg.cellX}|${msg.cellZ}"
+                        synchronized(seedLock) { if (seedStructFailed.size < 4096) seedStructFailed.add(key) }
+                        return
+                    }
+                    val world = _state.value.world ?: return
+                    val key = "${msg.dimension}|${msg.cellX}|${msg.cellZ}"
+                    val list = msg.structures.map { SeedStructure.from(it) }
+                    _mapState.update { st ->
+                        st.copy(
+                            seedStructures = st.seedStructures + (key to list),
+                            seedStructureCells = st.seedStructureCells + key,
+                            revision = st.revision + 1,
+                        )
+                    }
+                    val payload = PayloadWriter().also { msg.encode(it) }.toByteArray()
+                    viewModelScope.launch(Dispatchers.IO) {
+                        mapStore.saveSeedStructure(world.worldKey, world.seed, msg.dimension, msg.cellX, msg.cellZ, payload)
+                    }
+                    scheduleSeedRefill()
+                }
+                Protocol.SEED_TERRAIN -> {
+                    val msg = Messages.SeedTerrainChunk.decode(r)
+                    val expected = synchronized(seedLock) { seedTerrainPending.remove(msg.requestId)?.first }
+                    if (expected == null) return
+                    val key = seedTerrainKey(msg.dimension, msg.chunkX, msg.chunkZ)
+                    if (msg.flags and Protocol.SEED_TERRAIN_UNAVAILABLE != 0) {
+                        synchronized(seedLock) { if (seedTerrainFailed.size < 4096) seedTerrainFailed.add(key) }
+                        return
+                    }
+                    if (msg.columns.size < Protocol.MAP_COLUMNS * Protocol.MAP_COLUMN_BYTES) return
+                    val world = _state.value.world ?: return
+                    val tile = seedTerrainTile(msg)
+                    _mapState.update { st ->
+                        st.copy(seedTerrain = st.seedTerrain + (key to tile), revision = st.revision + 1)
+                    }
+                    val payload = PayloadWriter().also { msg.encode(it) }.toByteArray()
+                    viewModelScope.launch(Dispatchers.IO) {
+                        mapStore.saveSeedTerrain(world.worldKey, world.seed, msg.dimension, msg.chunkX, msg.chunkZ, payload)
+                    }
+                    scheduleSeedRefill()
                 }
                 Protocol.GAME_EVENT -> {
                     // Événements : P3. Ignorés sans erreur.
@@ -1588,7 +1895,42 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         const val SEED_MAP_QUART_Y = 16
         const val SEED_MAX_IN_FLIGHT = 6
         const val SEED_REQUESTS_PER_CALL = 4
+        const val SEED_MAX_IN_FLIGHT_V2 = 16
+        const val SEED_REQUESTS_PER_CALL_V2 = 8
         const val SEED_MAX_SCAN_RADIUS = 8
+        const val SEED_LOD0_MAX_BLOCKS = 900.0
+        const val SEED_LOD1_MAX_BLOCKS = 3600.0
+        const val SEED_MAX_TILES_PER_VIEW = 9
+        const val SEED_DEBOUNCE_MS = 90L
+        const val SEED_REFILL_DELAY_MS = 40L
+        const val SEED_STRUCT_IN_FLIGHT = 8
+        const val SEED_STRUCT_PER_CALL = 8
+        const val SEED_STRUCT_MAX_CELLS_PER_VIEW = 12
+        const val SEED_TERRAIN_MIN_PPB = 6f
+        const val SEED_TERRAIN_IN_FLIGHT = 4
+        const val SEED_TERRAIN_PER_CALL = 4
+        const val SEED_TERRAIN_MAX_CHUNKS = 64
         const val SEED_REQUEST_TIMEOUT_MS = 6000L
     }
+}
+
+private data class SeedViewport(
+    val dimension: String,
+    val x0: Double,
+    val z0: Double,
+    val x1: Double,
+    val z1: Double,
+    val quartY: Int,
+    val pxPerBlock: Float,
+)
+
+private data class SeedStructReq(val dimension: String, val cellX: Int, val cellZ: Int)
+private data class SeedTerrainReq(val dimension: String, val chunkX: Int, val chunkZ: Int)
+
+private fun viewportOverlaps(vp: SeedViewport, key: SeedKey): Boolean {
+    val margin = 128
+    val x = key.quartX * 4
+    val z = key.quartZ * 4
+    val b = key.spanQuarts * 4
+    return x < vp.x1 + margin && x + b > vp.x0 - margin && z < vp.z1 + margin && z + b > vp.z0 - margin
 }

@@ -14,6 +14,8 @@ class ChunkTile(
     val kind: Int = Protocol.MAP_KIND_SURFACE,
     /** Tranche Y d'origine pour les cartes de grotte (0 pour la surface). */
     val sliceY: Int = 0,
+    /** Message source (palette de blocs, biomes, colonnes) gardé pour le rendu texturé. */
+    val source: Messages.MapChunk? = null,
 ) {
     val key: Long get() = keyOf(chunkX, chunkZ)
 
@@ -74,7 +76,7 @@ class ChunkTile(
                 colors[i] = c
             }
             // Relief : éclaircit/assombrit selon l'écart de hauteur avec les colonnes voisines (surface uniquement).
-            if (cave) return ChunkTile(mc.chunkX, mc.chunkZ, colors, tops, mc.kind, mc.y)
+            if (cave) return ChunkTile(mc.chunkX, mc.chunkZ, colors, tops, mc.kind, mc.y, mc)
             val shaded = IntArray(Protocol.MAP_COLUMNS)
             for (z in 0 until 16) {
                 for (x in 0 until 16) {
@@ -96,7 +98,7 @@ class ChunkTile(
                     shaded[i] = shade(colors[i], factor)
                 }
             }
-            return ChunkTile(mc.chunkX, mc.chunkZ, shaded, tops, mc.kind, mc.y)
+            return ChunkTile(mc.chunkX, mc.chunkZ, shaded, tops, mc.kind, mc.y, mc)
         }
 
         private const val EMPTY_COLOR = 0xFF12151C.toInt()
@@ -193,10 +195,19 @@ data class MapAppearance(
     val hideInMenus: Boolean = false,
     /** Prévisualisation atténuée du terrain non exploré à partir de la graine. */
     val previewTerrain: Boolean = true,
+    /** Largeur de la mini-carte en blocs (64..384). */
+    val minimapBlocks: Int = 128,
 )
 
-/** Clé d'une tuile de carte seed (dimension + origine en quarts). */
-data class SeedKey(val dimension: String, val quartX: Int, val quartZ: Int, val quartY: Int)
+/** Clé d'une tuile de carte seed (dimension + origine en quarts + taille/étendue LOD). */
+data class SeedKey(
+    val dimension: String,
+    val quartX: Int,
+    val quartZ: Int,
+    val quartY: Int,
+    val size: Int = Protocol.SEED_MAP_DEFAULT_SIZE,
+    val spanQuarts: Int = size,
+)
 
 /**
  * Tuile de biomes calculée côté PC depuis la graine réelle (1 quart = 4 blocs).
@@ -211,12 +222,19 @@ class SeedTile(
     val palette: IntArray,
     val biomeIds: List<String>,
     val indices: ByteArray,
+    /** �tendue r�elle de la tuile en quarts (multiple de size ; size = LOD 0). */
+    val spanQuarts: Int = size,
 ) {
-    val key: SeedKey get() = SeedKey(dimension, quartX, quartZ, quartY)
+    val key: SeedKey get() = SeedKey(dimension, quartX, quartZ, quartY, size, spanQuarts)
 
     val blockX: Int get() = quartX * 4
     val blockZ: Int get() = quartZ * 4
-    val blockSize: Int get() = size * 4
+    val blockSize: Int get() = spanQuarts * 4
+    val stepQuarts: Int get() = if (size > 0) (spanQuarts / size).coerceAtLeast(1) else 1
+
+    fun covers(quartX: Int, quartZ: Int): Boolean =
+        quartX >= this.quartX && quartX < this.quartX + spanQuarts &&
+            quartZ >= this.quartZ && quartZ < this.quartZ + spanQuarts
 
     fun paletteIndexAt(quartLocalX: Int, quartLocalZ: Int): Int {
         if (size <= 0 || quartLocalX !in 0 until size || quartLocalZ !in 0 until size) return -1
@@ -225,11 +243,17 @@ class SeedTile(
         return indices[i].toInt() and 0xFF
     }
 
+    /** Indice de palette pour une position quart absolue (tient compte du pas LOD). */
+    fun paletteIndexAtAbsolute(quartX: Int, quartZ: Int): Int {
+        val step = stepQuarts
+        val ix = Math.floorDiv(quartX - this.quartX, step)
+        val iz = Math.floorDiv(quartZ - this.quartZ, step)
+        return paletteIndexAt(ix, iz)
+    }
+
     fun biomeIdAt(quartX: Int, quartY: Int, quartZ: Int): String? {
         if (quartY != this.quartY) return null
-        val ix = quartX - this.quartX
-        val iz = quartZ - this.quartZ
-        val pi = paletteIndexAt(ix, iz)
+        val pi = paletteIndexAtAbsolute(quartX, quartZ)
         if (pi < 0 || pi >= palette.size) return null
         return biomeIds.getOrNull(pi)
     }
@@ -254,7 +278,8 @@ class SeedTile(
         if (this === other) return true
         if (other !is SeedTile) return false
         return dimension == other.dimension && quartX == other.quartX && quartZ == other.quartZ &&
-            quartY == other.quartY && size == other.size && palette.contentEquals(other.palette) &&
+            quartY == other.quartY && size == other.size && spanQuarts == other.spanQuarts &&
+            palette.contentEquals(other.palette) &&
             biomeIds == other.biomeIds && indices.contentEquals(other.indices)
     }
 
@@ -264,6 +289,7 @@ class SeedTile(
         r = 31 * r + quartZ
         r = 31 * r + quartY
         r = 31 * r + size
+        r = 31 * r + spanQuarts
         r = 31 * r + palette.contentHashCode()
         r = 31 * r + biomeIds.hashCode()
         r = 31 * r + indices.contentHashCode()
@@ -279,10 +305,48 @@ class SeedTile(
                 (0xFF shl 24) or ((b.r and 0xFF) shl 16) or ((b.g and 0xFF) shl 8) or (b.b and 0xFF)
             }
             val ids = mc.palette.map { it.id }
-            return SeedTile(mc.dimension, mc.quartX, mc.quartZ, mc.quartY, mc.size, palette, ids, mc.indices)
+            val span = if (mc.spanQuarts >= mc.size && mc.spanQuarts % mc.size == 0) mc.spanQuarts else mc.size
+            return SeedTile(mc.dimension, mc.quartX, mc.quartZ, mc.quartY, mc.size, palette, ids, mc.indices, span)
         }
     }
 }
+
+/** Structure d�terministe de la carte seed (coordonn�es en blocs). */
+data class SeedStructure(
+    val id: String,
+    val chunkX: Int,
+    val chunkZ: Int,
+    val locateX: Int,
+    val locateZ: Int,
+    val minX: Int,
+    val minY: Int,
+    val minZ: Int,
+    val maxX: Int,
+    val maxY: Int,
+    val maxZ: Int,
+) {
+    val shortName: String get() = id.removePrefix("minecraft:")
+
+    companion object {
+        fun from(e: Messages.StructureEntry) = SeedStructure(
+            e.id, e.chunkX, e.chunkZ, e.locateX, e.locateZ,
+            e.minX, e.minY, e.minZ, e.maxX, e.maxY, e.maxZ,
+        )
+    }
+}
+
+/** Cellule de structures (512 blocs) charg�e : liste vide = aucune structure dans la cellule. */
+data class SeedStructureCell(val cellX: Int, val cellZ: Int, val structures: List<SeedStructure>)
+
+fun seedTerrainKey(dimension: String, chunkX: Int, chunkZ: Int): String = "$dimension|$chunkX|$chunkZ"
+
+/** Convertit un terrain seed (même format que MAP_CHUNK) en tuile de carte rendue/texturée. */
+fun seedTerrainTile(mc: Messages.SeedTerrainChunk): ChunkTile = ChunkTile.from(
+    Messages.MapChunk(
+        mc.dimension, mc.chunkX, mc.chunkZ, Protocol.MAP_KIND_SURFACE,
+        mc.palette, mc.biomes, mc.columns,
+    ),
+)
 
 /** Réglages du radar d'entités. */
 data class RadarSettings(
@@ -330,6 +394,12 @@ data class MapUi(
     val seedTiles: Map<SeedKey, SeedTile> = emptyMap(),
     /** Le PC a signalé que la graine n'est pas disponible (multi / mod ancien). */
     val seedUnavailable: Boolean = false,
+    /** Structures déterministes chargées, indexées par "$dimension|cellX|cellZ". */
+    val seedStructures: Map<String, List<SeedStructure>> = emptyMap(),
+    /** Cellules de structures déjà demandées (même vide) pour la dimension courante. */
+    val seedStructureCells: Set<String> = emptySet(),
+    /** Terrain de surface (textures) des chunks de la carte seed, indexé par "$dimension|cx|cz". */
+    val seedTerrain: Map<String, ChunkTile> = emptyMap(),
     /** Waypoint actuellement sélectionné (fiche détail) et waypoint suivi (flèche + distance). */
     val selectedWaypointId: Long? = null,
     val trackedWaypointId: Long? = null,

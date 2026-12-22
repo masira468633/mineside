@@ -569,9 +569,20 @@ object Messages {
         }
     }
 
-    data class SeedMapRequest(val requestId: Int, val dimension: String, val quartX: Int, val quartZ: Int, val quartY: Int, val size: Int) {
+    data class SeedMapRequest(
+        val requestId: Int,
+        val dimension: String,
+        val quartX: Int,
+        val quartZ: Int,
+        val quartY: Int,
+        val size: Int,
+        val extFlags: Int = 0,
+        val spanQuarts: Int = size,
+    ) {
         fun encode(w: PayloadWriter) {
             w.writeI32(requestId).writeString(dimension).writeI32(quartX).writeI32(quartZ).writeI32(quartY).writeU16(size)
+            // Champs ajoutés en fin de payload (v2) : ignorés par un ancien mod.
+            w.writeU8(extFlags).writeU16(spanQuarts)
         }
 
         companion object {
@@ -584,7 +595,16 @@ object Messages {
                 val size = r.readU16()
                 if (size < 1 || size > Protocol.SEED_MAP_MAX_SIZE) throw ProtocolException("Taille de tuile seed invalide: $size")
                 if (dimension.isEmpty() || dimension.length > 128) throw ProtocolException("Dimension seed invalide")
-                return SeedMapRequest(requestId, dimension, qx, qz, qy, size)
+                var extFlags = 0
+                var span = size
+                if (r.remaining() >= 3) {
+                    extFlags = r.readU8()
+                    span = r.readU16()
+                }
+                if (span < size || span > Protocol.SEED_MAP_MAX_SPAN_QUARTS || span % size != 0) {
+                    throw ProtocolException("Étendue de tuile seed invalide: $span (size $size)")
+                }
+                return SeedMapRequest(requestId, dimension, qx, qz, qy, size, extFlags, span)
             }
         }
     }
@@ -599,6 +619,8 @@ object Messages {
         val flags: Int,
         val palette: List<BiomeEntry>,
         val indices: ByteArray,
+        val extFlags: Int = 0,
+        val spanQuarts: Int = size,
     ) {
         fun encode(w: PayloadWriter) {
             w.writeI32(requestId).writeString(dimension).writeI32(quartX).writeI32(quartZ).writeI32(quartY)
@@ -606,6 +628,8 @@ object Messages {
             w.writeVarInt(palette.size)
             for (b in palette) b.encode(w)
             w.writeRaw(indices)
+            // Champs ajoutés en fin de payload (v2) : ignorés par un ancien client.
+            w.writeU8(extFlags).writeU16(spanQuarts)
         }
 
         override fun equals(other: Any?): Boolean {
@@ -613,6 +637,7 @@ object Messages {
             if (other !is SeedMapTile) return false
             return requestId == other.requestId && dimension == other.dimension && quartX == other.quartX &&
                 quartZ == other.quartZ && quartY == other.quartY && size == other.size && flags == other.flags &&
+                extFlags == other.extFlags && spanQuarts == other.spanQuarts &&
                 palette == other.palette && indices.contentEquals(other.indices)
         }
 
@@ -624,6 +649,8 @@ object Messages {
             result = 31 * result + quartY
             result = 31 * result + size
             result = 31 * result + flags
+            result = 31 * result + extFlags
+            result = 31 * result + spanQuarts
             result = 31 * result + palette.hashCode()
             result = 31 * result + indices.contentHashCode()
             return result
@@ -647,7 +674,151 @@ object Messages {
                 for (i in 0 until paletteLen) palette.add(BiomeEntry.decode(r))
                 val indexCount = if (flags and Protocol.SEED_MAP_UNAVAILABLE != 0) 0 else size * size
                 val indices = if (indexCount == 0) ByteArray(0) else r.readRaw(indexCount)
-                return SeedMapTile(requestId, dimension, qx, qz, qy, size, flags, palette, indices)
+                var extFlags = 0
+                var span = size
+                if (r.remaining() >= 3) {
+                    extFlags = r.readU8()
+                    span = r.readU16()
+                }
+                if (span < size || span > Protocol.SEED_MAP_MAX_SPAN_QUARTS || span % size != 0) span = size
+                return SeedMapTile(requestId, dimension, qx, qz, qy, size, flags, palette, indices, extFlags, span)
+            }
+        }
+    }
+
+    data class SeedStructuresRequest(val requestId: Int, val dimension: String, val cellX: Int, val cellZ: Int) {
+        fun encode(w: PayloadWriter) {
+            w.writeI32(requestId).writeString(dimension).writeI32(cellX).writeI32(cellZ)
+        }
+
+        companion object {
+            fun decode(r: PayloadReader): SeedStructuresRequest {
+                val requestId = r.readI32()
+                val dimension = r.readString()
+                val cellX = r.readI32()
+                val cellZ = r.readI32()
+                if (dimension.isEmpty() || dimension.length > 128) throw ProtocolException("Dimension seed invalide")
+                return SeedStructuresRequest(requestId, dimension, cellX, cellZ)
+            }
+        }
+    }
+
+    data class StructureEntry(
+        val id: String,
+        val chunkX: Int,
+        val chunkZ: Int,
+        val locateX: Int,
+        val locateZ: Int,
+        val minX: Int,
+        val minY: Int,
+        val minZ: Int,
+        val maxX: Int,
+        val maxY: Int,
+        val maxZ: Int,
+    ) {
+        fun encode(w: PayloadWriter) {
+            w.writeString(id).writeI32(chunkX).writeI32(chunkZ).writeI32(locateX).writeI32(locateZ)
+                .writeI32(minX).writeI32(minY).writeI32(minZ).writeI32(maxX).writeI32(maxY).writeI32(maxZ)
+        }
+
+        companion object {
+            fun decode(r: PayloadReader) = StructureEntry(
+                r.readString(), r.readI32(), r.readI32(), r.readI32(), r.readI32(),
+                r.readI32(), r.readI32(), r.readI32(), r.readI32(), r.readI32(), r.readI32(),
+            )
+        }
+    }
+
+    data class SeedStructures(
+        val requestId: Int,
+        val dimension: String,
+        val cellX: Int,
+        val cellZ: Int,
+        val flags: Int,
+        val structures: List<StructureEntry>,
+    ) {
+        fun encode(w: PayloadWriter) {
+            w.writeI32(requestId).writeString(dimension).writeI32(cellX).writeI32(cellZ).writeU8(flags)
+            w.writeVarInt(structures.size)
+            for (e in structures) e.encode(w)
+        }
+
+        companion object {
+            fun decode(r: PayloadReader): SeedStructures {
+                val requestId = r.readI32()
+                val dimension = r.readString()
+                val cellX = r.readI32()
+                val cellZ = r.readI32()
+                if (dimension.isEmpty() || dimension.length > 128) throw ProtocolException("Dimension seed invalide")
+                val flags = r.readU8()
+                val count = r.readVarInt()
+                if (count < 0 || count > 8192) throw ProtocolException("Nombre de structures invalide: $count")
+                val out = ArrayList<StructureEntry>(count)
+                for (i in 0 until count) out.add(StructureEntry.decode(r))
+                return SeedStructures(requestId, dimension, cellX, cellZ, flags, out)
+            }
+        }
+    }
+
+    data class SeedTerrainRequest(val requestId: Int, val dimension: String, val chunkX: Int, val chunkZ: Int) {
+        fun encode(w: PayloadWriter) {
+            w.writeI32(requestId).writeString(dimension).writeI32(chunkX).writeI32(chunkZ)
+        }
+
+        companion object {
+            fun decode(r: PayloadReader): SeedTerrainRequest {
+                val requestId = r.readI32()
+                val dimension = r.readString()
+                val cx = r.readI32()
+                val cz = r.readI32()
+                if (dimension.isEmpty() || dimension.length > 128) throw ProtocolException("Dimension seed invalide")
+                return SeedTerrainRequest(requestId, dimension, cx, cz)
+            }
+        }
+    }
+
+    data class SeedTerrainChunk(
+        val requestId: Int,
+        val dimension: String,
+        val chunkX: Int,
+        val chunkZ: Int,
+        val flags: Int,
+        val palette: List<PaletteEntry>,
+        val biomes: List<BiomeEntry>,
+        val columns: ByteArray,
+    ) {
+        fun encode(w: PayloadWriter) {
+            w.writeI32(requestId).writeString(dimension).writeI32(chunkX).writeI32(chunkZ).writeU8(flags)
+            w.writeVarInt(palette.size)
+            for (p in palette) p.encode(w)
+            w.writeVarInt(biomes.size)
+            for (b in biomes) b.encode(w)
+            w.writeRaw(columns)
+        }
+
+        companion object {
+            fun decode(r: PayloadReader): SeedTerrainChunk {
+                val requestId = r.readI32()
+                val dimension = r.readString()
+                val cx = r.readI32()
+                val cz = r.readI32()
+                if (dimension.isEmpty() || dimension.length > 128) throw ProtocolException("Dimension seed invalide")
+                val flags = r.readU8()
+                val paletteLen = r.readVarInt()
+                if (paletteLen < 0 || paletteLen > Protocol.SEED_TERRAIN_MAX_PALETTE) {
+                    throw ProtocolException("Palette de terrain invalide: $paletteLen")
+                }
+                val palette = ArrayList<PaletteEntry>(paletteLen)
+                for (i in 0 until paletteLen) palette.add(PaletteEntry.decode(r))
+                val biomesLen = r.readVarInt()
+                if (biomesLen < 0 || biomesLen > Protocol.MAP_MAX_BIOMES) {
+                    throw ProtocolException("Biomes de terrain invalides: $biomesLen")
+                }
+                val biomes = ArrayList<BiomeEntry>(biomesLen)
+                for (i in 0 until biomesLen) biomes.add(BiomeEntry.decode(r))
+                val colsLen = if (flags and Protocol.SEED_TERRAIN_UNAVAILABLE != 0) 0 else Protocol.MAP_COLUMNS * Protocol.MAP_COLUMN_BYTES
+                val columns = if (colsLen == 0) ByteArray(0) else r.readRaw(colsLen)
+                return SeedTerrainChunk(requestId, dimension, cx, cz, flags, palette, biomes, columns)
             }
         }
     }

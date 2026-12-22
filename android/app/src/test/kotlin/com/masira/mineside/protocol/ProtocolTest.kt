@@ -222,17 +222,65 @@ class ProtocolTest {
 
         val req = Messages.SeedMapRequest(7, "minecraft:overworld", 16, -8, 16, 4)
         val reqBytes = encode { req.encode(it) }
-        assertEquals("0000000700136d696e6563726166743a6f766572776f726c6400000010fffffff8000000100004", FrameCodec.hex(reqBytes))
+        assertEquals("0000000700136d696e6563726166743a6f766572776f726c6400000010fffffff8000000100004000004", FrameCodec.hex(reqBytes))
         assertEquals(req, roundTrip(reqBytes, Messages.SeedMapRequest::decode))
+        // Compatibilité v1 : payload sans queue (extFlags/spanQuarts) => span = size.
+        val legacyReq = Messages.SeedMapRequest.decode(PayloadReader(FrameCodec.unhex(
+            "0000000700136d696e6563726166743a6f766572776f726c6400000010fffffff8000000100004",
+        )))
+        assertEquals(Messages.SeedMapRequest(7, "minecraft:overworld", 16, -8, 16, 4, 0, 4), legacyReq)
+
+        val lodReq = Messages.SeedMapRequest(9, "minecraft:overworld", -64, 128, 16, 64, 1, 256)
+        assertEquals(lodReq, roundTrip(encode { lodReq.encode(it) }, Messages.SeedMapRequest::decode))
+        try {
+            Messages.SeedMapRequest.decode(PayloadReader(FrameCodec.unhex(
+                "0000000700136d696e6563726166743a6f766572776f726c6400000010fffffff8000000100004000003",
+            )))
+            fail("span non multiple de size accepte")
+        } catch (expected: ProtocolException) {
+            // ok
+        }
 
         val palette = listOf(Messages.BiomeEntry("minecraft:plains", 1, 2, 3))
-        val tile = Messages.SeedMapTile(7, "minecraft:overworld", 16, -8, 16, 2, 0, palette, byteArrayOf(0, 0, 0, 1))
+        val tile = Messages.SeedMapTile(7, "minecraft:overworld", 16, -8, 16, 2, 0, palette, byteArrayOf(0, 0, 0, 1), 0, 8)
         assertEquals(tile, roundTrip(encode { tile.encode(it) }, Messages.SeedMapTile::decode))
+        // Compatibilité v1 : payload sans queue => span = size.
+        val legacyTileBytes = encode { w ->
+            w.writeI32(7).writeString("minecraft:overworld").writeI32(16).writeI32(-8).writeI32(16).writeU16(2).writeU8(0)
+            w.writeVarInt(1)
+            palette[0].encode(w)
+            w.writeRaw(byteArrayOf(0, 0, 0, 1))
+        }
+        val legacyTile = Messages.SeedMapTile.decode(PayloadReader(legacyTileBytes))
+        assertEquals(2, legacyTile.spanQuarts)
+        assertArrayEquals(byteArrayOf(0, 0, 0, 1), legacyTile.indices)
 
         val unavailable = Messages.SeedMapTile(
             8, "minecraft:overworld", 0, 0, 16, 2, Protocol.SEED_MAP_UNAVAILABLE, emptyList(), ByteArray(0),
         )
         assertEquals(unavailable, roundTrip(encode { unavailable.encode(it) }, Messages.SeedMapTile::decode))
+
+        val sreq = Messages.SeedStructuresRequest(11, "minecraft:overworld", -2, 3)
+        assertEquals(sreq, roundTrip(encode { sreq.encode(it) }, Messages.SeedStructuresRequest::decode))
+        val structs = Messages.SeedStructures(
+            11, "minecraft:overworld", -2, 3, 0,
+            listOf(Messages.StructureEntry("minecraft:village_plains", 12, -48, 198, -756, 180, 60, -780, 230, 90, -730)),
+        )
+        assertEquals(structs, roundTrip(encode { structs.encode(it) }, Messages.SeedStructures::decode))
+
+        val treq = Messages.SeedTerrainRequest(12, "minecraft:overworld", 5, -6)
+        assertEquals(treq, roundTrip(encode { treq.encode(it) }, Messages.SeedTerrainRequest::decode))
+        val cols = ByteArray(Protocol.MAP_COLUMNS * Protocol.MAP_COLUMN_BYTES).also { it[0] = 0x40 }
+        val terrain = Messages.SeedTerrainChunk(
+            12, "minecraft:overworld", 5, -6, 0,
+            listOf(Messages.PaletteEntry("minecraft:grass_block", 1, 2, 3, 0)), palette, cols,
+        )
+        val decodedTerrain = roundTrip(encode { terrain.encode(it) }, Messages.SeedTerrainChunk::decode)
+        assertEquals(12, decodedTerrain.requestId)
+        assertEquals(5, decodedTerrain.chunkX)
+        assertEquals(-6, decodedTerrain.chunkZ)
+        assertEquals(1, decodedTerrain.palette.size)
+        assertArrayEquals(cols, decodedTerrain.columns)
 
         try {
             Messages.SeedMapRequest.decode(PayloadReader(FrameCodec.unhex(
