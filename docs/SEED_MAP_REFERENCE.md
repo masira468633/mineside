@@ -1,11 +1,12 @@
-# Chunkbase -- Seed Map : analyse visuelle et technique
+# Référence — carte de graine façon Chunkbase : analyse visuelle et technique
 
 Source : https://www.chunkbase.com/apps/seed-map
 
-Cette fiche reprend l'analyse précédente. Les détails d'implémentation
-non vérifiés sont signalés comme tels ; les schémas sont conceptuels et
-non des captures d'écran. La disponibilité des options dépend de la
-version de Minecraft.
+Cette fiche sert de référence de conception pour la carte de graine de MineSide.
+Les détails d'implémentation non vérifiés sont signalés comme tels ; les schémas
+sont conceptuels et non des captures d'écran. La disponibilité des options dépend
+de la version de Minecraft et seules les fonctions listées dans la feuille de
+route sont implémentées dans MineSide.
 
 ## 1. Caractéristiques visuelles
 

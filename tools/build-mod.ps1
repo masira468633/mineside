@@ -1,6 +1,6 @@
 param(
     [switch]$Deploy,
-    [string]$Jdk25 = $(if (Test-Path 'C:\Program Files\Eclipse Adoptium\jdk-25.0.5.10002-hotspot\bin\java.exe') { 'C:\Program Files\Eclipse Adoptium\jdk-25.0.5.10002-hotspot' } elseif ($env:JAVA_HOME -and (Test-Path (Join-Path $env:JAVA_HOME 'bin\java.exe'))) { $env:JAVA_HOME } else { 'C:\Program Files\Eclipse Adoptium\jdk-25.0.5.10002-hotspot' }),
+    [string]$Jdk25 = '',
     [string]$ModsDir = (Join-Path $env:APPDATA '.minecraft\mods')
 )
 
@@ -10,8 +10,38 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 
-if (-not (Test-Path (Join-Path $Jdk25 'bin\java.exe'))) {
-    Write-Host "JDK 25 introuvable : $Jdk25 (passe -Jdk25 <chemin> ou definis JAVA_HOME)" -ForegroundColor Red
+function Test-Jdk25([string]$Dir) {
+    $java = Join-Path $Dir 'bin\java.exe'
+    if (-not (Test-Path $java)) { return $false }
+    $release = Join-Path $Dir 'release'
+    if (Test-Path $release) {
+        $line = Get-Content $release -ErrorAction SilentlyContinue | Where-Object { $_ -match '^JAVA_VERSION=' } | Select-Object -First 1
+        if ($line -and $line -match '"(\d+)') { return ([int]$Matches[1] -ge 25) }
+    }
+    return $true
+}
+
+function Find-Jdk25() {
+    $candidates = @()
+    foreach ($base in @(
+        (Join-Path $env:ProgramFiles 'Eclipse Adoptium\jdk-25*'),
+        (Join-Path $env:ProgramFiles 'Java\jdk-25*'),
+        (Join-Path $env:ProgramFiles 'Microsoft\jdk-25*'),
+        (Join-Path $env:USERPROFILE 'Tools\jdk-25*')
+    )) {
+        $candidates += Get-ChildItem -Path $base -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+    }
+    if ($env:JAVA_HOME) { $candidates += $env:JAVA_HOME }
+    foreach ($dir in $candidates) {
+        if (Test-Jdk25 $dir) { return $dir }
+    }
+    return ''
+}
+
+if (-not $Jdk25) { $Jdk25 = Find-Jdk25 }
+
+if (-not $Jdk25 -or -not (Test-Jdk25 $Jdk25)) {
+    Write-Host "JDK 25 introuvable (passe -Jdk25 <chemin> ou definis JAVA_HOME)" -ForegroundColor Red
     exit 1
 }
 

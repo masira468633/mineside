@@ -83,10 +83,10 @@ Le PC **pousse** un flux d'état compact ; le téléphone **stocke, calcule et a
 - **Appairage** : `/mineside pair` ouvre une fenêtre de 2 min et affiche un code à 6 chiffres dans le chat. L'app se connecte, l'utilisateur vérifie que l'empreinte du certificat correspond au code, puis envoie le code ; le PC vérifie et délivre un jeton d'appareil (aléatoire 256 bits, stocké haché côté PC). Les connexions suivantes s'authentifient par jeton dans TLS. `/mineside devices` liste et révoque.
 - **Données** : tout reste sur le PC et le téléphone. Aucune télémétrie, aucun appel sortant.
 
-## Contraintes de la machine de dev
+## Environnement de développement
 
-- PC cible/dev : Lenovo 82YT, 2 cœurs/2 threads, 8 Go, iGPU, 20 Go libres. Éviter Android Studio et l'émulateur : SDK ligne de commande + Gradle + téléphone réel.
-- Outils utilisés : Git, Node, JDK 21 (Android), JDK 25 (mod), Android SDK ligne de commande, Python, ImageMagick ; Minecraft 26.4.1 sous `%APPDATA%\.minecraft` avec Fabric. Scripts de build : `tools/build-mod.ps1`, `tools/build-android.ps1`.
+- Cible conseillée : PC modeste (2 cœurs, 8 Go de RAM, ~20 Go libres). Éviter Android Studio et l'émulateur : SDK en ligne de commande + Gradle + téléphone réel suffisent.
+- Outils : Git, JDK 21 (Android), JDK 25 (mod), Android SDK en ligne de commande, PowerShell. Scripts de build : `tools/build-mod.ps1`, `tools/build-android.ps1`.
 - Caches Gradle/Loom/SDK à surveiller (viser < 4 Go au total).
 
 ## Risques et parades
@@ -96,7 +96,7 @@ Le PC **pousse** un flux d'état compact ; le téléphone **stocke, calcule et a
 | Coût d'extraction des chunks côté PC | Budget strict, worker unique, mesures via `/mineside stats`, extraction limitée au rayon utile et seulement si la carte est visible |
 | API Minecraft 26.4.1 mouvante | Lire les sources générées (`genSources`) avant d'écrire ; isoler les accès jeu dans quelques classes |
 | Android 13+ imposé | `minSdk 33` : TLS 1.3 et Compose natifs, rien à rétroporter |
-| SKLauncher (lanceur tiers) | Utiliser le site officiel, vérifier le fichier, installer Java 25 et l'instance Fabric 26.4.1 ; le mod reste un jar Fabric standard déposé dans `mods/` |
+| Lanceur tiers | Utiliser le site officiel, vérifier le fichier, installer Java 25 et l'instance Fabric 26.4.1 ; le mod reste un jar Fabric standard déposé dans `mods/` |
 | USB sans adb | Documenter l'activation du débogage USB ; Wi-Fi reste le mode par défaut |
 | 20 Go libres | Pas d'émulateur ni d'IDE lourd ; SDK minimal (platform-tools, build-tools, une plateforme) |
 | Sur-ingénierie du protocole | Protocole v1 minimal (état, inventaire, carte, événements), versionné, messages inconnus ignorés |

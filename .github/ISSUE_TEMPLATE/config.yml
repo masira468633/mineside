@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Signaler une vulnérabilité
+    url: https://github.com/masira468633/mineside/security/advisories/new
+    about: Pour tout problème de sécurité, merci d'utiliser un signalement privé.
+  - name: Documentation
+    url: https://github.com/masira468633/mineside/blob/main/docs/ARCHITECTURE.md
+    about: Architecture, protocole et feuille de route du projet.

@@ -11,21 +11,41 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 
-if (-not $Jdk21) {
-    $Jdk21 = if (Test-Path (Join-Path $env:USERPROFILE 'Tools\jdk-21.0.13.1+2\bin\java.exe')) {
-        Join-Path $env:USERPROFILE 'Tools\jdk-21.0.13.1+2'
-    } elseif ($env:JAVA_HOME -and (Test-Path (Join-Path $env:JAVA_HOME 'bin\java.exe'))) {
-        $env:JAVA_HOME
-    } else {
-        'C:\Users\Eleve\Tools\jdk-21.0.13.1+2'
+function Test-JdkMajor([string]$Dir, [int]$Major) {
+    $java = Join-Path $Dir 'bin\java.exe'
+    if (-not (Test-Path $java)) { return $false }
+    $release = Join-Path $Dir 'release'
+    if (Test-Path $release) {
+        $line = Get-Content $release -ErrorAction SilentlyContinue | Where-Object { $_ -match '^JAVA_VERSION=' } | Select-Object -First 1
+        if ($line -and $line -match '"(\d+)') { return ([int]$Matches[1] -eq $Major) }
     }
+    return $true
 }
+
+function Find-Jdk([int]$Major) {
+    $candidates = @()
+    foreach ($base in @(
+        (Join-Path $env:ProgramFiles "Eclipse Adoptium\jdk-$Major*"),
+        (Join-Path $env:ProgramFiles "Java\jdk-$Major*"),
+        (Join-Path $env:ProgramFiles "Microsoft\jdk-$Major*"),
+        (Join-Path $env:USERPROFILE "Tools\jdk-$Major*")
+    )) {
+        $candidates += Get-ChildItem -Path $base -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+    }
+    if ($env:JAVA_HOME) { $candidates += $env:JAVA_HOME }
+    foreach ($dir in $candidates) {
+        if (Test-JdkMajor $dir $Major) { return $dir }
+    }
+    return ''
+}
+
+if (-not $Jdk21) { $Jdk21 = Find-Jdk 21 }
 if (-not $AndroidHome) {
     $AndroidHome = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
 }
 
-if (-not (Test-Path (Join-Path $Jdk21 'bin\java.exe'))) {
-    Write-Host "JDK 21 introuvable : $Jdk21 (passe -Jdk21 <chemin> ou definis JAVA_HOME)" -ForegroundColor Red
+if (-not $Jdk21 -or -not (Test-JdkMajor $Jdk21 21)) {
+    Write-Host "JDK 21 introuvable (passe -Jdk21 <chemin> ou definis JAVA_HOME)" -ForegroundColor Red
     exit 1
 }
 if (-not (Test-Path $AndroidHome)) {

@@ -1,0 +1,58 @@
+name: Signaler un bug
+description: Signaler un comportement inattendu dans MineSide (mod PC ou application Android).
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Merci de ne pas joindre de jetons, clés privées (`identity.key`) ou de données personnelles.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Composant concerné
+      options:
+        - Mod PC (Fabric)
+        - Application Android
+        - Protocole / connexion
+        - Documentation / build
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version de MineSide
+      description: Version du jar ou de l'APK (par exemple 0.1.0).
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: Ce qui se passe
+      description: Décris le comportement observé et ce que tu attendais.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Étapes pour reproduire
+      placeholder: |
+        1. Lancer Minecraft avec le mod
+        2. Ouvrir l'application...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Journaux ou captures
+      description: Colle les extraits utiles du log Minecraft, de logcat ou la sortie de `/mineside stats`.
+      render: text
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environnement
+      description: Version de Minecraft, de Fabric, d'Android, modèle de téléphone, connexion Wi-Fi ou USB.
+    validations:
+      required: true

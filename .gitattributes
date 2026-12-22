@@ -1,0 +1,33 @@
+# Normalisation des fins de ligne et des fichiers binaires
+* text=auto
+
+# Scripts et fichiers Windows
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+gradlew text eol=lf
+
+# Sources et configuration
+*.java text
+*.kt text
+*.kts text
+*.gradle text
+*.md text
+*.yml text
+*.yaml text
+*.json text
+*.xml text
+*.toml text
+*.properties text
+
+# Binaires
+*.png binary
+*.webp binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.jar binary
+*.apk binary
+*.zip binary
+*.keystore binary

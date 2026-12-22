@@ -8,7 +8,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
+$adb = if ($env:ANDROID_HOME) { Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe' } else { '' }
+if (-not $adb -or -not (Test-Path $adb)) { $adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe' }
 if (-not (Test-Path $adb)) {
     $cmd = Get-Command adb -ErrorAction SilentlyContinue
     if ($cmd) { $adb = $cmd.Source } else {
