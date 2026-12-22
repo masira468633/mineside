@@ -5,6 +5,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,9 +35,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
@@ -49,6 +55,7 @@ import com.masira.mineside.MineSideViewModel
 import com.masira.mineside.UiState
 import com.masira.mineside.map.ChunkTile
 import com.masira.mineside.map.MapTextures
+import com.masira.mineside.map.SeedReliefTile
 import com.masira.mineside.map.SeedStructure
 import com.masira.mineside.map.SeedTile
 import com.masira.mineside.map.WaypointLogic
@@ -70,6 +77,17 @@ import kotlinx.coroutines.isActive
 
 private const val SEED_MIN_PPB = 0.05f
 private const val SEED_MAX_PPB = 16f
+private const val SEED_STRUCT_HIDE_PPB = 0.22f
+
+private data class SeedTapState(
+    val centerX: Double,
+    val centerZ: Double,
+    val ppb: Float,
+    val measureMode: Boolean,
+    val structures: List<SeedStructure>,
+    val hasA: Boolean,
+    val hasB: Boolean,
+)
 
 private val SEED_DIMENSIONS = listOf(
     "minecraft:overworld" to "SURFACE",
@@ -99,15 +117,33 @@ fun SeedMapScreen(state: UiState, vm: MineSideViewModel, onDismiss: () -> Unit) 
     var showStructures by rememberSaveable { mutableStateOf(true) }
     var biomeQuery by rememberSaveable { mutableStateOf("") }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    var layerRelief by rememberSaveable { mutableStateOf(false) }
+    var showGrid by rememberSaveable { mutableStateOf(false) }
+    var showSearch by rememberSaveable { mutableStateOf(false) }
+    var showGoto by rememberSaveable { mutableStateOf(false) }
+    var measureMode by rememberSaveable { mutableStateOf(false) }
+    var measureAx by rememberSaveable { mutableStateOf(Double.NaN) }
+    var measureAz by rememberSaveable { mutableStateOf(Double.NaN) }
+    var measureBx by rememberSaveable { mutableStateOf(Double.NaN) }
+    var measureBz by rememberSaveable { mutableStateOf(Double.NaN) }
+    var hiddenFamilies by remember { mutableStateOf(emptySet<String>()) }
+    var selectedStructure by remember { mutableStateOf<SeedStructure?>(null) }
     // Suit le changement de dimension du joueur tant qu'il n'a pas choisi manuellement.
     LaunchedEffect(world?.dimension) {
         val d = world?.dimension
         if (!manualDim && d != null) dimension = d
     }
+    LaunchedEffect(layerRelief) { vm.setSeedReliefActive(layerRelief) }
+    DisposableEffect(Unit) { onDispose { vm.setSeedReliefActive(false) } }
+    LaunchedEffect(dimension) {
+        selectedStructure = null
+        vm.clearSeedSearch()
+    }
     val latestSeedView by rememberUpdatedState(Triple(centerX, centerZ, ppb))
 
     val seedBitmapCache = remember { WeakHashMap<SeedTile, ImageBitmap>() }
     val terrainBitmapCache = remember { WeakHashMap<ChunkTile, ImageBitmap>() }
+    val reliefBitmapCache = remember { WeakHashMap<SeedReliefTile, ImageBitmap>() }
     val iconCache = remember { HashMap<String, ImageBitmap?>() }
     val labelPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -124,16 +160,36 @@ fun SeedMapScreen(state: UiState, vm: MineSideViewModel, onDismiss: () -> Unit) 
     val terrainTiles = remember(map.seedTerrain, dimension) {
         map.seedTerrain.values.filter { it.source?.dimension == dimension }
     }
+    val reliefTiles = remember(map.seedRelief, dimension) {
+        map.seedRelief.values.filter { it.dimension == dimension }
+    }
     val dimStructures = remember(map.seedStructures, dimension) {
         map.seedStructures.entries
             .filter { it.key.startsWith("$dimension|") }
             .flatMap { it.value }
             .distinctBy { "${it.id}|${it.chunkX}|${it.chunkZ}" }
     }
+    val drawnStructures = remember(dimStructures, hiddenFamilies, showStructures, ppb) {
+        if (!showStructures || ppb < SEED_STRUCT_HIDE_PPB) emptyList()
+        else dimStructures.filter { SeedStructureIcons.family(it) !in hiddenFamilies }
+    }
+    val tapState by rememberUpdatedState(
+        SeedTapState(
+            centerX, centerZ, ppb, measureMode, drawnStructures,
+            !measureAx.isNaN(), !measureBx.isNaN(),
+        ),
+    )
     val centerBiome = remember(dimTiles, centerX, centerZ) {
         val qx = floor(centerX / 4.0).toInt()
         val qz = floor(centerZ / 4.0).toInt()
         dimTiles.lastOrNull { it.covers(qx, qz) }?.biomeIdAt(qx, MineSideViewModel.SEED_MAP_QUART_Y, qz)
+    }
+    val centerHeight = remember(reliefTiles, centerX, centerZ) {
+        val ix = floor(centerX).toInt()
+        val iz = floor(centerZ).toInt()
+        reliefTiles.firstOrNull {
+            ix >= it.blockX && ix < it.blockX + it.spanBlocks && iz >= it.blockZ && iz < it.blockZ + it.spanBlocks
+        }?.heightAt(ix, iz)
     }
     val biomeEntries = remember(map.seedTiles, dimension) {
         val colors = HashMap<String, Int>()
@@ -220,6 +276,57 @@ fun SeedMapScreen(state: UiState, vm: MineSideViewModel, onDismiss: () -> Unit) 
                 active = showLegend,
                 height = 22.dp, fontPx = 0.95f,
             )
+            McButton(
+                "RELIEF",
+                { layerRelief = !layerRelief },
+                active = layerRelief,
+                height = 22.dp, fontPx = 0.95f,
+            )
+            McButton(
+                "MESURE",
+                {
+                    measureMode = !measureMode
+                    if (!measureMode) {
+                        measureAx = Double.NaN
+                        measureAz = Double.NaN
+                        measureBx = Double.NaN
+                        measureBz = Double.NaN
+                    }
+                },
+                active = measureMode,
+                height = 22.dp, fontPx = 0.95f,
+            )
+            McButton(
+                "GRILLE",
+                { showGrid = !showGrid },
+                active = showGrid,
+                height = 22.dp, fontPx = 0.95f,
+            )
+            McButton(
+                "ALLER A",
+                {
+                    showGoto = !showGoto
+                    if (showGoto) {
+                        showSearch = false
+                        selectedStructure = null
+                    }
+                },
+                active = showGoto,
+                height = 22.dp, fontPx = 0.95f,
+            )
+            McButton(
+                "RECHERCHE",
+                {
+                    showSearch = !showSearch
+                    if (showSearch) {
+                        showGoto = false
+                        selectedStructure = null
+                        measureMode = false
+                    }
+                },
+                active = showSearch,
+                height = 22.dp, fontPx = 0.95f,
+            )
             McButton("FERMER", onDismiss, height = 22.dp, fontPx = 0.95f)
         }
 
@@ -237,7 +344,9 @@ fun SeedMapScreen(state: UiState, vm: MineSideViewModel, onDismiss: () -> Unit) 
                 px = 0.95f, color = McColors.TextDim,
             )
             McChip(prettifyId(centerBiome ?: "?"), McColors.Aqua)
+            if (centerHeight != null) McChip("Y $centerHeight", McColors.Yellow)
             McChip("${dimTiles.size} tuiles · ${terrainTiles.size} terrain", McColors.TextDim)
+            if (layerRelief) McChip("${reliefTiles.size} relief", McColors.TextDim)
             if (dimStructures.isNotEmpty()) McChip("${dimStructures.size} structures", McColors.Yellow)
             if (world != null) McChip("Graine ${world.seed}", McColors.TextDim)
         }
@@ -280,6 +389,48 @@ fun SeedMapScreen(state: UiState, vm: MineSideViewModel, onDismiss: () -> Unit) 
                             centerZ = anchorZ - (centroid.y + pan.y - h / 2f) / next
                             ppb = next
                         }
+                    }
+                    .pointerInput(Unit) {
+                        detectTapGestures { pos ->
+                            val ts = tapState
+                            val wpx = size.width.toFloat()
+                            val hpx = size.height.toFloat()
+                            if (wpx <= 0f || hpx <= 0f || ts.ppb <= 0f) return@detectTapGestures
+                            val wx = ts.centerX + (pos.x - wpx / 2f) / ts.ppb
+                            val wz = ts.centerZ + (pos.y - hpx / 2f) / ts.ppb
+                            if (ts.measureMode) {
+                                if (!ts.hasA || ts.hasB) {
+                                    measureAx = wx
+                                    measureAz = wz
+                                    measureBx = Double.NaN
+                                    measureBz = Double.NaN
+                                } else {
+                                    measureBx = wx
+                                    measureBz = wz
+                                }
+                                return@detectTapGestures
+                            }
+                            val threshold = 22.dp.toPx()
+                            val threshold2 = threshold * threshold
+                            var best: SeedStructure? = null
+                            var bestD2 = threshold2.toDouble()
+                            for (s in ts.structures) {
+                                val dx = (s.locateX - wx) * ts.ppb
+                                val dz = (s.locateZ - wz) * ts.ppb
+                                val d2 = dx * dx + dz * dz
+                                if (d2 <= bestD2) {
+                                    bestD2 = d2
+                                    best = s
+                                }
+                            }
+                            if (best != null) {
+                                selectedStructure = best
+                                showSearch = false
+                                showGoto = false
+                            } else {
+                                selectedStructure = null
+                            }
+                        }
                     },
             ) {
                 val w = size.width
@@ -318,6 +469,27 @@ fun SeedMapScreen(state: UiState, vm: MineSideViewModel, onDismiss: () -> Unit) 
                     }
                 }
 
+                // Calque Relief (altitudes réelles, hypsométrie + ombrage) par-dessus les biomes.
+                if (layerRelief) {
+                    for (tile in reliefTiles) {
+                        val left = ((tile.blockX - cx) * scale + w / 2.0)
+                        val top = ((tile.blockZ - cz) * scale + h / 2.0)
+                        val bs = tile.spanBlocks * scale
+                        if (left + bs < 0 || top + bs < 0 || left > w || top > h) continue
+                        val x0 = floor(left).toInt()
+                        val y0 = floor(top).toInt()
+                        val x1 = floor(left + bs).toInt()
+                        val y1 = floor(top + bs).toInt()
+                        val image = reliefBitmapCache.getOrPut(tile) { tile.toBitmap().asImageBitmap() }
+                        drawImage(
+                            image = image,
+                            dstOffset = IntOffset(x0, y0),
+                            dstSize = IntSize((x1 - x0).coerceAtLeast(1), (y1 - y0).coerceAtLeast(1)),
+                            filterQuality = FilterQuality.Low,
+                        )
+                    }
+                }
+
                 // Terrain détaillé (vraies textures de blocs) par-dessus les biomes à fort zoom.
                 for (tile in terrainTiles) {
                     val bx0 = tile.chunkX * 16.0
@@ -343,11 +515,43 @@ fun SeedMapScreen(state: UiState, vm: MineSideViewModel, onDismiss: () -> Unit) 
                     )
                 }
 
+                // Grille adaptative de coordonnées (pas en blocs choisi selon le zoom).
+                if (showGrid) {
+                    val minPx = 64.dp.toPx()
+                    var step = 1
+                    while (step < 32768 && step * scale < minPx) step *= 2
+                    val worldLeft = cx - w / 2.0 / scale
+                    val worldRight = cx + w / 2.0 / scale
+                    val worldTop = cz - h / 2.0 / scale
+                    val worldBottom = cz + h / 2.0 / scale
+                    val gridColor = Color(0x55FFFFFF)
+                    labelPaint.textSize = 9.sp.toPx()
+                    labelPaint.textAlign = Paint.Align.LEFT
+                    val gx0 = floor(worldLeft / step).toInt() * step
+                    var gx = gx0
+                    var guard = 0
+                    while (gx <= worldRight && guard++ < 160) {
+                        val px = ((gx - cx) * scale + w / 2.0).toFloat()
+                        drawLine(gridColor, Offset(px, 0f), Offset(px, h), strokeWidth = 1f)
+                        drawContext.canvas.nativeCanvas.drawText("X $gx", px + 2.dp.toPx(), 11.sp.toPx(), labelPaint)
+                        gx += step
+                    }
+                    val gz0 = floor(worldTop / step).toInt() * step
+                    var gz = gz0
+                    guard = 0
+                    while (gz <= worldBottom && guard++ < 160) {
+                        val py = ((gz - cz) * scale + h / 2.0).toFloat()
+                        drawLine(gridColor, Offset(0f, py), Offset(w, py), strokeWidth = 1f)
+                        drawContext.canvas.nativeCanvas.drawText("Z $gz", 2.dp.toPx(), py - 2.dp.toPx(), labelPaint)
+                        gz += step
+                    }
+                }
+
                 // Marqueurs des structures déterministes (cellule PC de 512 blocs).
-                if (showStructures && dimStructures.isNotEmpty()) {
+                if (showStructures && drawnStructures.isNotEmpty()) {
                     val rBase = if (ppb >= 1.5f) 6.5.dp.toPx() else 5.dp.toPx()
                     labelPaint.textAlign = Paint.Align.LEFT
-                    for (s in dimStructures) {
+                    for (s in drawnStructures) {
                         val sx = ((s.locateX - cx) * scale + w / 2.0).toFloat()
                         val sy = ((s.locateZ - cz) * scale + h / 2.0).toFloat()
                         if (sx < -40f || sy < -30f || sx > w + 40f || sy > h + 30f) continue
@@ -379,7 +583,87 @@ fun SeedMapScreen(state: UiState, vm: MineSideViewModel, onDismiss: () -> Unit) 
                                 labelPaint,
                             )
                         }
+                        val sel = selectedStructure
+                        if (sel != null && sel.id == s.id && sel.chunkX == s.chunkX && sel.chunkZ == s.chunkZ) {
+                            drawCircle(
+                                color = Color(0xFFFFD54A),
+                                radius = rBase + 4.dp.toPx(),
+                                center = Offset(sx, sy),
+                                style = Stroke(2.dp.toPx()),
+                            )
+                        }
                     }
+                }
+
+                // Résultats de la recherche avancée (losanges numérotés, liaison pour les combos).
+                if (map.seedSearch.results.isNotEmpty()) {
+                    val hitColor = Color(0xFF35E0D8)
+                    labelPaint.textAlign = Paint.Align.CENTER
+                    labelPaint.textSize = 10.sp.toPx()
+                    map.seedSearch.results.forEachIndexed { idx, hit ->
+                        val sx = ((hit.x - cx) * scale + w / 2.0).toFloat()
+                        val sy = ((hit.z - cz) * scale + h / 2.0).toFloat()
+                        if (hit.x2 != 0 || hit.z2 != 0) {
+                            val s2x = ((hit.x2 - cx) * scale + w / 2.0).toFloat()
+                            val s2y = ((hit.z2 - cz) * scale + h / 2.0).toFloat()
+                            drawLine(
+                                hitColor, Offset(sx, sy), Offset(s2x, s2y),
+                                strokeWidth = 1.5.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f)),
+                            )
+                            drawCircle(Color(0xFF10141A), 4.dp.toPx(), Offset(s2x, s2y))
+                            drawCircle(hitColor, 2.8.dp.toPx(), Offset(s2x, s2y))
+                        }
+                        if (sx in -30f..w + 30f && sy in -30f..h + 30f) {
+                            val rr = 6.5.dp.toPx()
+                            val path = Path().apply {
+                                moveTo(sx, sy - rr)
+                                lineTo(sx + rr, sy)
+                                lineTo(sx, sy + rr)
+                                lineTo(sx - rr, sy)
+                                close()
+                            }
+                            drawPath(path, hitColor)
+                            drawPath(path, Color.White, style = Stroke(1.2.dp.toPx()))
+                            drawContext.canvas.nativeCanvas.drawText("${idx + 1}", sx, sy + 3.3.sp.toPx(), labelPaint)
+                        }
+                    }
+                    labelPaint.textAlign = Paint.Align.LEFT
+                }
+
+                // Outil de mesure : segment A-B (ligne droite) + trajet Manhattan.
+                if (measureMode && !measureAx.isNaN() && !measureAz.isNaN()) {
+                    val axPx = ((measureAx - cx) * scale + w / 2.0).toFloat()
+                    val ayPx = ((measureAz - cz) * scale + h / 2.0).toFloat()
+                    val hasB = !measureBx.isNaN() && !measureBz.isNaN()
+                    fun drawPoint(label: String, x: Float, y: Float, color: Color) {
+                        drawCircle(Color(0xCC000000), 8.dp.toPx(), Offset(x, y))
+                        drawCircle(color, 5.dp.toPx(), Offset(x, y))
+                        labelPaint.textAlign = Paint.Align.CENTER
+                        labelPaint.textSize = 11.sp.toPx()
+                        drawContext.canvas.nativeCanvas.drawText(label, x, y - 10.dp.toPx(), labelPaint)
+                        labelPaint.textAlign = Paint.Align.LEFT
+                    }
+                    if (hasB) {
+                        val bxPx = ((measureBx - cx) * scale + w / 2.0).toFloat()
+                        val byPx = ((measureBz - cz) * scale + h / 2.0).toFloat()
+                        drawLine(
+                            Color(0x99FFD54A), Offset(axPx, ayPx), Offset(bxPx, ayPx),
+                            strokeWidth = 1.2.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 5f)),
+                        )
+                        drawLine(
+                            Color(0x99FFD54A), Offset(bxPx, ayPx), Offset(bxPx, byPx),
+                            strokeWidth = 1.2.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 5f)),
+                        )
+                        drawLine(
+                            Color(0xFFFFD54A), Offset(axPx, ayPx), Offset(bxPx, byPx),
+                            strokeWidth = 2.dp.toPx(),
+                        )
+                        drawPoint("B", bxPx, byPx, Color(0xFF35E0D8))
+                    }
+                    drawPoint("A", axPx, ayPx, Color(0xFFFF8A3D))
                 }
 
                 // Waypoints de la dimension affichée (épingles, nom, distance au joueur).
@@ -524,31 +808,111 @@ fun SeedMapScreen(state: UiState, vm: MineSideViewModel, onDismiss: () -> Unit) 
                                 val st = SeedStructureIcons.styleFor(s)
                                 if (st.family !in seen) seen[st.family] = st.label to st.colorArgb
                             }
-                            seen.values.toList()
+                            seen.entries.map { Triple(it.key, it.value.first, it.value.second) }
                         }
-                        McText("STRUCTURES (${dimStructures.size})", px = 0.95f, color = McColors.Yellow, modifier = Modifier.padding(top = 4.dp))
+                        McText("STRUCTURES (${dimStructures.size}) - toucher pour filtrer", px = 0.95f, color = McColors.Yellow, modifier = Modifier.padding(top = 4.dp))
                         Column(
                             modifier = Modifier
-                                .heightIn(max = 96.dp)
+                                .heightIn(max = 110.dp)
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(1.dp),
                         ) {
-                            fams.forEach { (label, color) ->
+                            fams.forEach { (family, label, color) ->
+                                val hidden = family in hiddenFamilies
                                 Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            hiddenFamilies = if (hidden) hiddenFamilies - family else hiddenFamilies + family
+                                        }
+                                        .padding(vertical = 1.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Box(
                                         Modifier
                                             .size(9.dp)
-                                            .background(Color(color))
+                                            .background(if (hidden) Color(color).copy(alpha = 0.3f) else Color(color))
                                             .border(1.dp, Color.White.copy(alpha = 0.55f)),
                                     )
-                                    McText(label, px = 0.88f, color = McColors.Text)
+                                    McText(
+                                        if (hidden) "$label (masque)" else label,
+                                        px = 0.88f,
+                                        color = if (hidden) McColors.TextDim else McColors.Text,
+                                    )
                                 }
                             }
                         }
                     }
+                }
+            }
+
+            // Panneaux superposés (un seul à la fois, en haut à gauche).
+            Box(Modifier.align(Alignment.TopStart).padding(6.dp)) {
+                when {
+                    showGoto -> SeedGotoCard(
+                        initialX = centerX,
+                        initialZ = centerZ,
+                        onGo = { x, z ->
+                            centerX = x
+                            centerZ = z
+                            showGoto = false
+                        },
+                        onClose = { showGoto = false },
+                    )
+                    showSearch -> SeedSearchPanel(
+                        search = map.seedSearch,
+                        originX = floor(centerX).toInt(),
+                        originZ = floor(centerZ).toInt(),
+                        onSearch = { kind, primary, secondary, maxDist, minR, maxR ->
+                            vm.searchSeed(
+                                kind, dimension, floor(centerX).toInt(), floor(centerZ).toInt(),
+                                maxR, primary, secondary, maxDist, minR,
+                            )
+                        },
+                        onClear = { vm.clearSeedSearch() },
+                        onGoTo = { x, z ->
+                            centerX = x.toDouble()
+                            centerZ = z.toDouble()
+                        },
+                        onClose = {
+                            showSearch = false
+                            vm.clearSeedSearch()
+                        },
+                    )
+                    selectedStructure != null -> {
+                        val s = selectedStructure!!
+                        SeedStructureDetailCard(
+                            s = s,
+                            playerDist = if (player != null && dimension == world?.dimension) {
+                                kotlin.math.hypot(player.x - s.locateX, player.z - s.locateZ)
+                            } else null,
+                            onCenter = {
+                                centerX = s.locateX.toDouble()
+                                centerZ = s.locateZ.toDouble()
+                            },
+                            onClose = { selectedStructure = null },
+                        )
+                    }
+                    measureMode -> SeedMeasureCard(
+                        ax = measureAx,
+                        az = measureAz,
+                        bx = measureBx,
+                        bz = measureBz,
+                        onClear = {
+                            measureAx = Double.NaN
+                            measureAz = Double.NaN
+                            measureBx = Double.NaN
+                            measureBz = Double.NaN
+                        },
+                        onClose = {
+                            measureMode = false
+                            measureAx = Double.NaN
+                            measureAz = Double.NaN
+                            measureBx = Double.NaN
+                            measureBz = Double.NaN
+                        },
+                    )
                 }
             }
 

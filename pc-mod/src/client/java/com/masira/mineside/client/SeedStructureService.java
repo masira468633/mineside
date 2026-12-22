@@ -150,22 +150,29 @@ final class SeedStructureService {
 
 	private Messages.SeedStructures compute(ServerLevel level, Messages.SeedStructuresRequest req) {
 		String dim = level.dimension().identifier().toString();
+		List<Messages.StructureEntry> copy = cellStructures(level, req.cellX(), req.cellZ());
+		return new Messages.SeedStructures(req.requestId(), dim, req.cellX(), req.cellZ(), 0, copy);
+	}
+
+	/** Structures deterministes d'une cellule (512 blocs), avec cache partage (carte + recherche). */
+	List<Messages.StructureEntry> cellStructures(ServerLevel level, int cellX, int cellZ) {
+		String dim = level.dimension().identifier().toString();
 		ServerChunkCache source = level.getChunkSource();
 		RandomState randomState = source.randomState();
 		long seed = source.getGeneratorState().getLevelSeed();
-		CellKey key = new CellKey(dim, req.cellX(), req.cellZ(), System.identityHashCode(randomState), seed);
+		CellKey key = new CellKey(dim, cellX, cellZ, System.identityHashCode(randomState), seed);
 		synchronized (cache) {
 			List<Messages.StructureEntry> cached = cache.get(key);
 			if (cached != null) {
-				return new Messages.SeedStructures(req.requestId(), dim, req.cellX(), req.cellZ(), 0, cached);
+				return cached;
 			}
 		}
-		List<Messages.StructureEntry> found = findAll(level, req.cellX(), req.cellZ());
+		List<Messages.StructureEntry> found = findAll(level, cellX, cellZ);
 		List<Messages.StructureEntry> copy = List.copyOf(found);
 		synchronized (cache) {
 			cache.put(key, copy);
 		}
-		return new Messages.SeedStructures(req.requestId(), dim, req.cellX(), req.cellZ(), 0, copy);
+		return copy;
 	}
 
 	private List<Messages.StructureEntry> findAll(ServerLevel level, int cellX, int cellZ) {

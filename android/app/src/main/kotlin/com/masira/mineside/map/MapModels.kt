@@ -349,6 +349,158 @@ fun seedTerrainTile(mc: Messages.SeedTerrainChunk): ChunkTile = ChunkTile.from(
 )
 
 /** Réglages du radar d'entités. */
+fun reliefKey(dimension: String, blockX: Int, blockZ: Int, spanBlocks: Int): String =
+    "$dimension|$blockX|$blockZ|$spanBlocks"
+
+/**
+ * Tuile de relief (calque Elevation) : hauteurs reelles Y en blocs, grille size x size repartie
+ * sur spanBlocks blocs (1 point = stepBlocks). Rendu hypsometrique + ombrage directionnel.
+ */
+class SeedReliefTile(
+    val dimension: String,
+    val blockX: Int,
+    val blockZ: Int,
+    val spanBlocks: Int,
+    val size: Int,
+    val minY: Int,
+    val maxY: Int,
+    val heights: ShortArray,
+) {
+    val key: String get() = reliefKey(dimension, blockX, blockZ, spanBlocks)
+    val stepBlocks: Int get() = if (size > 0) (spanBlocks / size).coerceAtLeast(1) else 1
+
+    fun heightAtLocal(ix: Int, iz: Int): Int {
+        if (size <= 0) return 0
+        val x = ix.coerceIn(0, size - 1)
+        val z = iz.coerceIn(0, size - 1)
+        val i = z * size + x
+        return if (i in heights.indices) heights[i].toInt() else minY
+    }
+
+    /** Hauteur approximative au point monde (blocs), sans interpolation. */
+    fun heightAt(worldX: Int, worldZ: Int): Int {
+        val ix = Math.floorDiv(worldX - blockX, stepBlocks)
+        val iz = Math.floorDiv(worldZ - blockZ, stepBlocks)
+        return heightAtLocal(ix, iz)
+    }
+
+    fun toBitmap(): Bitmap {
+        val n = size.coerceAtLeast(1)
+        val pixels = IntArray(n * n)
+        val step = stepBlocks.toFloat().coerceAtLeast(1f)
+        for (z in 0 until n) {
+            for (x in 0 until n) {
+                val h = heightAtLocal(x, z)
+                val base = elevationColor(h)
+                val hL = heightAtLocal(x - 1, z)
+                val hR = heightAtLocal(x + 1, z)
+                val hU = heightAtLocal(x, z - 1)
+                val hD = heightAtLocal(x, z + 1)
+                val sx = (hR - hL) / (2f * step)
+                val sz = (hD - hU) / (2f * step)
+                val shade = (1.0f - (sx + sz) * 0.9f).coerceIn(0.52f, 1.38f)
+                val r = (((base shr 16) and 0xFF) * shade).toInt().coerceIn(0, 255)
+                val g = (((base shr 8) and 0xFF) * shade).toInt().coerceIn(0, 255)
+                val b = ((base and 0xFF) * shade).toInt().coerceIn(0, 255)
+                pixels[z * n + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+        return Bitmap.createBitmap(pixels, n, n, Bitmap.Config.ARGB_8888)
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SeedReliefTile) return false
+        return dimension == other.dimension && blockX == other.blockX && blockZ == other.blockZ &&
+            spanBlocks == other.spanBlocks && size == other.size && minY == other.minY &&
+            maxY == other.maxY && heights.contentEquals(other.heights)
+    }
+
+    override fun hashCode(): Int {
+        var r = dimension.hashCode()
+        r = 31 * r + blockX
+        r = 31 * r + blockZ
+        r = 31 * r + spanBlocks
+        r = 31 * r + size
+        r = 31 * r + minY
+        r = 31 * r + maxY
+        r = 31 * r + heights.contentHashCode()
+        return r
+    }
+
+    companion object {
+        private val STOPS = arrayOf(
+            63 to 0xFF3E7A3A.toInt(),
+            80 to 0xFF5E9B4A.toInt(),
+            100 to 0xFF8FAE55.toInt(),
+            130 to 0xFFB79C5E.toInt(),
+            170 to 0xFF9A7A56.toInt(),
+            210 to 0xFFB8B0A8.toInt(),
+            280 to 0xFFF0F0F4.toInt(),
+        )
+
+        fun elevationColor(h: Int): Int {
+            if (h <= 62) {
+                val t = ((h + 64) / 126f).coerceIn(0f, 1f)
+                return lerpColor(0xFF0B2A52.toInt(), 0xFF2E7BC4.toInt(), t)
+            }
+            if (h >= STOPS.last().first) return STOPS.last().second
+            for (i in 0 until STOPS.size - 1) {
+                val (h0, c0) = STOPS[i]
+                val (h1, c1) = STOPS[i + 1]
+                if (h <= h1) {
+                    val t = ((h - h0) / (h1 - h0).toFloat()).coerceIn(0f, 1f)
+                    return lerpColor(c0, c1, t)
+                }
+            }
+            return STOPS.last().second
+        }
+
+        private fun lerpColor(a: Int, b: Int, t: Float): Int {
+            val ar = (a shr 16) and 0xFF
+            val ag = (a shr 8) and 0xFF
+            val ab = a and 0xFF
+            val br = (b shr 16) and 0xFF
+            val bg = (b shr 8) and 0xFF
+            val bb = b and 0xFF
+            val r = (ar + (br - ar) * t).toInt().coerceIn(0, 255)
+            val g = (ag + (bg - ag) * t).toInt().coerceIn(0, 255)
+            val bl = (ab + (bb - ab) * t).toInt().coerceIn(0, 255)
+            return (0xFF shl 24) or (r shl 16) or (g shl 8) or bl
+        }
+
+        fun from(mc: Messages.SeedRelief): SeedReliefTile = SeedReliefTile(
+            mc.dimension, mc.blockX, mc.blockZ, mc.spanBlocks, mc.size, mc.minY, mc.maxY, mc.heights,
+        )
+    }
+}
+
+/** Resultat d'une recherche avancee de la carte seed. */
+data class SeedSearchHit(
+    val x: Int,
+    val z: Int,
+    val x2: Int,
+    val z2: Int,
+    val distance: Int,
+    val id: String,
+    val id2: String,
+    val extra: Int,
+) {
+    companion object {
+        fun from(e: Messages.SearchResult) = SeedSearchHit(e.x, e.z, e.x2, e.z2, e.distance, e.id, e.id2, e.extra)
+    }
+}
+
+/** Etat de la derniere recherche avancee (chargement, resultats, message). */
+data class SeedSearchUi(
+    val kind: Int = 0,
+    val loading: Boolean = false,
+    val results: List<SeedSearchHit> = emptyList(),
+    val message: String = "",
+    val originX: Int = 0,
+    val originZ: Int = 0,
+)
+
 data class RadarSettings(
     val players: Boolean = true,
     val hostiles: Boolean = true,
@@ -400,6 +552,10 @@ data class MapUi(
     val seedStructureCells: Set<String> = emptySet(),
     /** Terrain de surface (textures) des chunks de la carte seed, indexé par "$dimension|cx|cz". */
     val seedTerrain: Map<String, ChunkTile> = emptyMap(),
+    /** Tuiles de relief (calque Elevation) de la carte seed, indexees par "$dimension|bx|bz|span". */
+    val seedRelief: Map<String, SeedReliefTile> = emptyMap(),
+    /** Derniere recherche avancee (structure/biome le plus proche, combinaison, terrain). */
+    val seedSearch: SeedSearchUi = SeedSearchUi(),
     /** Waypoint actuellement sélectionné (fiche détail) et waypoint suivi (flèche + distance). */
     val selectedWaypointId: Long? = null,
     val trackedWaypointId: Long? = null,

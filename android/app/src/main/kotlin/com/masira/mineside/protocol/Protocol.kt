@@ -33,6 +33,8 @@ object Protocol {
     const val SEED_MAP_TILE = 0x19
     const val SEED_STRUCTURES = 0x1A
     const val SEED_TERRAIN = 0x1B
+    const val SEED_RELIEF = 0x1C
+    const val SEED_SEARCH = 0x1D
 
     // Commandes téléphone -> PC
     const val SET_SUBSCRIPTIONS = 0x20
@@ -42,6 +44,8 @@ object Protocol {
     const val SEED_MAP_REQUEST = 0x24
     const val SEED_STRUCTURES_REQUEST = 0x25
     const val SEED_TERRAIN_REQUEST = 0x26
+    const val SEED_RELIEF_REQUEST = 0x27
+    const val SEED_SEARCH_REQUEST = 0x28
 
     // Codes d'erreur
     const val ERR_PROTOCOL_UNSUPPORTED = 1
@@ -67,6 +71,8 @@ object Protocol {
     const val CAP_SEED_MAP_V2 = 512
     const val CAP_SEED_STRUCTURES = 1024
     const val CAP_SEED_TERRAIN = 2048
+    const val CAP_SEED_RELIEF = 4096
+    const val CAP_SEED_SEARCH = 8192
 
     // Masques REQUEST_SYNC
     const val SYNC_WORLD = 1
@@ -142,6 +148,19 @@ object Protocol {
     const val SEED_STRUCTURES_UNAVAILABLE = 1
     const val SEED_TERRAIN_UNAVAILABLE = 1
     const val SEED_TERRAIN_MAX_PALETTE = 256
+    // Relief (calque Elevation)
+    const val SEED_RELIEF_UNAVAILABLE = 1
+    const val SEED_RELIEF_DEFAULT_SIZE = 32
+    const val SEED_RELIEF_MAX_SIZE = 64
+    const val SEED_RELIEF_MAX_SPAN_BLOCKS = 8192
+    // Recherche avancee
+    const val SEED_SEARCH_UNAVAILABLE = 1
+    const val SEED_SEARCH_NEAREST_STRUCTURE = 1
+    const val SEED_SEARCH_NEAREST_BIOME = 2
+    const val SEED_SEARCH_STRUCTURE_COMBO = 3
+    const val SEED_SEARCH_TERRAIN = 4
+    const val SEED_SEARCH_MAX_RADIUS = 100000
+    const val SEED_SEARCH_MAX_RESULTS = 32
 
     // Index des slots utiles (vanilla)
     const val SLOT_CRAFT = 0

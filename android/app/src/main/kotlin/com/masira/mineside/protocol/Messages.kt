@@ -823,6 +823,196 @@ object Messages {
         }
     }
 
+    data class SeedReliefRequest(
+        val requestId: Int,
+        val dimension: String,
+        val blockX: Int,
+        val blockZ: Int,
+        val spanBlocks: Int,
+        val size: Int,
+    ) {
+        fun encode(w: PayloadWriter) {
+            w.writeI32(requestId).writeString(dimension).writeI32(blockX).writeI32(blockZ).writeU16(spanBlocks).writeU16(size)
+        }
+
+        companion object {
+            fun decode(r: PayloadReader): SeedReliefRequest {
+                val requestId = r.readI32()
+                val dimension = r.readString()
+                val bx = r.readI32()
+                val bz = r.readI32()
+                val span = r.readU16()
+                val size = r.readU16()
+                if (dimension.isEmpty() || dimension.length > 128) throw ProtocolException("Dimension relief invalide")
+                if (size < 1 || size > Protocol.SEED_RELIEF_MAX_SIZE) throw ProtocolException("Taille de relief invalide: $size")
+                if (span < size || span > Protocol.SEED_RELIEF_MAX_SPAN_BLOCKS || span % size != 0) {
+                    throw ProtocolException("�tendue de relief invalide: $span (size $size)")
+                }
+                return SeedReliefRequest(requestId, dimension, bx, bz, span, size)
+            }
+        }
+    }
+
+    data class SeedRelief(
+        val requestId: Int,
+        val dimension: String,
+        val blockX: Int,
+        val blockZ: Int,
+        val spanBlocks: Int,
+        val size: Int,
+        val flags: Int,
+        val minY: Int,
+        val maxY: Int,
+        val heights: ShortArray,
+    ) {
+        fun encode(w: PayloadWriter) {
+            w.writeI32(requestId).writeString(dimension).writeI32(blockX).writeI32(blockZ).writeU16(spanBlocks)
+                .writeU16(size).writeU8(flags).writeI16(minY).writeI16(maxY)
+            if (flags and Protocol.SEED_RELIEF_UNAVAILABLE == 0) {
+                for (h in heights) w.writeI16(h.toInt())
+            }
+        }
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is SeedRelief) return false
+            return requestId == other.requestId && dimension == other.dimension && blockX == other.blockX &&
+                blockZ == other.blockZ && spanBlocks == other.spanBlocks && size == other.size &&
+                flags == other.flags && minY == other.minY && maxY == other.maxY &&
+                heights.contentEquals(other.heights)
+        }
+
+        override fun hashCode(): Int {
+            var r = requestId
+            r = 31 * r + dimension.hashCode()
+            r = 31 * r + blockX
+            r = 31 * r + blockZ
+            r = 31 * r + spanBlocks
+            r = 31 * r + size
+            r = 31 * r + flags
+            r = 31 * r + minY
+            r = 31 * r + maxY
+            r = 31 * r + heights.contentHashCode()
+            return r
+        }
+
+        companion object {
+            fun decode(r: PayloadReader): SeedRelief {
+                val requestId = r.readI32()
+                val dimension = r.readString()
+                val bx = r.readI32()
+                val bz = r.readI32()
+                val span = r.readU16()
+                val size = r.readU16()
+                if (dimension.isEmpty() || dimension.length > 128) throw ProtocolException("Dimension relief invalide")
+                if (size < 1 || size > Protocol.SEED_RELIEF_MAX_SIZE) throw ProtocolException("Taille de relief invalide: $size")
+                if (span < size || span > Protocol.SEED_RELIEF_MAX_SPAN_BLOCKS || span % size != 0) {
+                    throw ProtocolException("�tendue de relief invalide: $span (size $size)")
+                }
+                val flags = r.readU8()
+                val minY = r.readI16()
+                val maxY = r.readI16()
+                val n = if (flags and Protocol.SEED_RELIEF_UNAVAILABLE != 0) 0 else size * size
+                val heights = ShortArray(n)
+                for (i in 0 until n) heights[i] = r.readI16().toShort()
+                return SeedRelief(requestId, dimension, bx, bz, span, size, flags, minY, maxY, heights)
+            }
+        }
+    }
+
+    data class SeedSearchRequest(
+        val requestId: Int,
+        val kind: Int,
+        val dimension: String,
+        val originX: Int,
+        val originZ: Int,
+        val maxRadius: Int,
+        val primary: String,
+        val secondary: String,
+        val maxDistance: Int,
+        val minRadius: Int,
+    ) {
+        fun encode(w: PayloadWriter) {
+            w.writeI32(requestId).writeU8(kind).writeString(dimension).writeI32(originX).writeI32(originZ)
+                .writeI32(maxRadius).writeString(primary).writeString(secondary).writeI32(maxDistance).writeI32(minRadius)
+        }
+
+        companion object {
+            fun decode(r: PayloadReader): SeedSearchRequest {
+                val requestId = r.readI32()
+                val kind = r.readU8()
+                val dimension = r.readString()
+                val originX = r.readI32()
+                val originZ = r.readI32()
+                val maxRadius = r.readI32()
+                val primary = r.readString()
+                val secondary = r.readString()
+                val maxDistance = r.readI32()
+                val minRadius = r.readI32()
+                if (dimension.isEmpty() || dimension.length > 128) throw ProtocolException("Dimension recherche invalide")
+                if (kind < Protocol.SEED_SEARCH_NEAREST_STRUCTURE || kind > Protocol.SEED_SEARCH_TERRAIN) {
+                    throw ProtocolException("Type de recherche invalide: $kind")
+                }
+                if (maxRadius < 1 || maxRadius > Protocol.SEED_SEARCH_MAX_RADIUS) throw ProtocolException("Rayon de recherche invalide: $maxRadius")
+                if (primary.length > 128 || secondary.length > 128) throw ProtocolException("Filtre de recherche trop long")
+                if (maxDistance < 0 || maxDistance > Protocol.SEED_SEARCH_MAX_RADIUS) throw ProtocolException("Distance de recherche invalide: $maxDistance")
+                if (minRadius < 0 || minRadius > 1024) throw ProtocolException("Rayon de plat invalide: $minRadius")
+                return SeedSearchRequest(requestId, kind, dimension, originX, originZ, maxRadius, primary, secondary, maxDistance, minRadius)
+            }
+        }
+    }
+
+    data class SearchResult(
+        val x: Int,
+        val z: Int,
+        val x2: Int,
+        val z2: Int,
+        val distance: Int,
+        val id: String,
+        val id2: String,
+        val extra: Int,
+    ) {
+        fun encode(w: PayloadWriter) {
+            w.writeI32(x).writeI32(z).writeI32(x2).writeI32(z2).writeI32(distance).writeString(id).writeString(id2).writeI32(extra)
+        }
+
+        companion object {
+            fun decode(r: PayloadReader) = SearchResult(
+                r.readI32(), r.readI32(), r.readI32(), r.readI32(), r.readI32(),
+                r.readString(), r.readString(), r.readI32(),
+            )
+        }
+    }
+
+    data class SeedSearch(
+        val requestId: Int,
+        val kind: Int,
+        val flags: Int,
+        val message: String,
+        val results: List<SearchResult>,
+    ) {
+        fun encode(w: PayloadWriter) {
+            w.writeI32(requestId).writeU8(kind).writeU8(flags).writeString(message)
+            w.writeVarInt(results.size)
+            for (e in results) e.encode(w)
+        }
+
+        companion object {
+            fun decode(r: PayloadReader): SeedSearch {
+                val requestId = r.readI32()
+                val kind = r.readU8()
+                val flags = r.readU8()
+                val message = r.readString()
+                if (message.length > 512) throw ProtocolException("Message de recherche trop long")
+                val count = r.readVarInt()
+                if (count < 0 || count > Protocol.SEED_SEARCH_MAX_RESULTS) throw ProtocolException("Nombre de r�sultats invalide: $count")
+                val out = ArrayList<SearchResult>(count)
+                for (i in 0 until count) out.add(SearchResult.decode(r))
+                return SeedSearch(requestId, kind, flags, message, out)
+            }
+        }
+    }
+
     data class RequestSync(val flags: Int) {
         fun encode(w: PayloadWriter) {
             w.writeU8(flags)

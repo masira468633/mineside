@@ -60,6 +60,12 @@ Objectif : voir l'état du joueur et l'inventaire sur le téléphone, en Wi-Fi *
 - Audit perf PC + téléphone (CPU, RAM, batterie), tests de robustesse (déconnexions, changement de dimension, redémarrage du jeu, plusieurs mondes).
 - Documentation utilisateur (installation Fabric, APK, Wi-Fi, USB), licence MIT, dépôt GitHub public, release jar + APK.
 
+## P6 - Carte seed v3 façon Chunkbase : relief, recherches avancées, mesure, grille, fiche structure (code écrit 2026-12-22)
+
+- **Mod** : `SeedReliefService` (2 workers, cache LRU 512, timeout 5 s ; hauteurs réelles `getFirstOccupiedHeight(WORLD_SURFACE_WG)` sur grille `size × size` répartie sur `spanBlocks` blocs, 1024/4096/8192) et `SeedSearchService` (1 worker, budget 16 s, cache LRU 64 ; kind 1 structure la plus proche via `SeedStructureService.cellStructures` partagé, kind 2 biome le plus proche via `NoiseBiomeResolver` grossier + raffinement, kind 3 combinaison de deux structures, kind 4 biome + relief plat sur 9 hauteurs), messages `SEED_RELIEF` (`0x1C`)/`SEED_RELIEF_REQUEST` (`0x27`) et `SEED_SEARCH` (`0x1D`)/`SEED_SEARCH_REQUEST` (`0x28`), caps `CAP_SEED_RELIEF` (bit 12) et `CAP_SEED_SEARCH` (bit 13) - **fait, tests mod + Android + builds verts** (jamais testé en jeu).
+- **Android** : `SeedReliefTile` (rendu hypsométrique + ombrage, plage -64..320, mer 63, `heightAt`), `MapStore` v6 (`seed_relief`), VM (`setSeedReliefActive`, tuiles relief LOD 1024/4096/8192 blocs, 4 en vol, `searchSeed` 4 modes, handlers `SEED_RELIEF`/`SEED_SEARCH`, rechargement stocké), écran seed enrichi : calque `RELIEF`, `GRILLE` adaptative avec labels, `MESURE` A/B (ligne droite + Manhattan + ΔX/ΔZ), `ALLER A` coordonnées, panneau `RECHERCHE` (4 modes, résultats cliquables, marqueurs numérotés, liaisons des combos), filtres par famille dans la légende, masquage des structures au dézoome (< 0,22 px/bloc), fiche structure au toucher, altitude sous le centre - **fait, à valider sur matériel**.
+- **Non inclus (choix utilisateur)** : climat, grottes Overworld, cavités Nether, hauteur des biomes, presets de recherche, visitée/terminée, trajets multi-segments, polygones/zones et partage, autre seed, palettes/ombrage, autre version/édition.
+
 ## Plus tard (hors v1)
 - Couches verticales multiples de la carte des grottes (actuellement : une tranche horizontale au niveau Y du joueur).
 - Navigateur de recettes côté téléphone (type JEI déporté) à partir des données du client.

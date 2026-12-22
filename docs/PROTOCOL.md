@@ -47,7 +47,7 @@ En-tête = **14 octets** : magic `43 53`, `ver=0x01`, `type`, `flags`, `rsvd`, `
 
 1. **TLS** : le téléphone vérifie l'épinglage SPKI s'il existe ; sinon mode appairage (certificat accepté temporairement pour calculer le code).
 2. **C→S `HELLO`** (`0x01`) : `u8 protoMax`, `string appVersion`, `string deviceId` (UUID aléatoire stable de l'app), `string deviceName`, `u8 authMode` (`0` = nouveau terminal, `1` = jeton existant).
-3. **S→C `HELLO_ACK`** (`0x02`) : `u8 proto`, `string modVersion`, `string serverName`, `bool pairingOpen`, `u16 capabilities` (bits : bit0 carte, bit1 inventaire, bit2 événements, bit3 chat, bit4 carte grotte `CAP_MAP_CAVE`, bit5 radar d'entités `CAP_ENTITIES`, bit6 couches Y multiples `CAP_CAVE_LAYERS`, bit7 points automatiques `CAP_AUTO_MARKS`, bit8 carte seed `CAP_SEED_MAP`, bit9 carte seed LOD + extensions `CAP_SEED_MAP_V2`, bit10 structures déterministes `CAP_SEED_STRUCTURES`, bit11 terrain seed texturé `CAP_SEED_TERRAIN`). Champ passé de `u8` à `u16` little-endian en P4 (octet bas écrit en premier) : un client P3 qui lit un `u8` lit l'octet bas et conserve tous ses caps, puis ignore le reliquat.
+3. **S→C `HELLO_ACK`** (`0x02`) : `u8 proto`, `string modVersion`, `string serverName`, `bool pairingOpen`, `u16 capabilities` (bits : bit0 carte, bit1 inventaire, bit2 événements, bit3 chat, bit4 carte grotte `CAP_MAP_CAVE`, bit5 radar d'entités `CAP_ENTITIES`, bit6 couches Y multiples `CAP_CAVE_LAYERS`, bit7 points automatiques `CAP_AUTO_MARKS`, bit8 carte seed `CAP_SEED_MAP`, bit9 carte seed LOD + extensions `CAP_SEED_MAP_V2`, bit10 structures déterministes `CAP_SEED_STRUCTURES`, bit11 terrain seed texturé `CAP_SEED_TERRAIN`, bit12 relief de la carte seed `CAP_SEED_RELIEF`, bit13 recherches avancées de la carte seed `CAP_SEED_SEARCH`). Champ passé de `u8` à `u16` little-endian en P4 (octet bas écrit en premier) : un client P3 qui lit un `u8` lit l'octet bas et conserve tous ses caps, puis ignore le reliquat.
 4. **Appairage** (authMode 0) — le PC doit avoir `/mineside pair` actif (fenêtre 120 s) :
    - **C→S `PAIR`** (`0x03`) : `string code` (6 chiffres), `string deviceName`.
    - Le PC vérifie : fenêtre ouverte, code correct, pas de doublon `deviceId`. Il génère un jeton `token` (32 octets aléatoires), stocke `SHA-256(deviceId || 0x00 || token)` (hexadécimal) dans `devices.json`, répond :
@@ -130,6 +130,14 @@ Structures déterministes d'une cellule de 512 blocs (32 chunks) calculées depu
 Terrain de surface d'un chunk (colonnes réelles du générateur, sans entités/features/lumière) pour le rendu texturé à fort zoom de la carte seed ; même format de colonnes que `MAP_CHUNK`.
 `i32 requestId`, `string dimension`, `i32 chunkX`, `i32 chunkZ`, `u8 flags` (bit0 `SEED_TERRAIN_UNAVAILABLE`), `varint paletteLen` (≤ 256), `paletteLen × PaletteEntry` (`string id`, `u8 r`, `u8 g`, `u8 b`, `u8 kindFlags`), `varint biomesLen` (≤ 256), `biomesLen × BiomeEntry`, puis `256 × 6` octets de colonnes (format `MAP_CHUNK`). Si indisponible : palette/biomes vides, aucun octet de colonne. Le téléphone le stocke en `seed_terrain` (payload brut) et ne le demande qu'à fort zoom (≥ ~6 px/bloc, plafond 64 chunks).
 
+### 4.13 `SEED_RELIEF` - `0x1C`
+Relief (calque Elevation) d'une tuile de la carte seed : hauteurs absolues réelles de la surface échantillonnées côté PC sur une grille `size × size` répartie sur `spanBlocks` blocs (1 point = `spanBlocks / size` blocs, centre de chaque maille), sans carvers ni features.
+`i32 requestId`, `string dimension`, `i32 blockX`, `i32 blockZ`, `u16 spanBlocks` (≤ 8192, multiple de `size`), `u16 size` (1-64), `u8 flags` (bit0 `SEED_RELIEF_UNAVAILABLE`), `i16 minY`, `i16 maxY`, puis si disponible `size × size` hauteurs `i16` en Y absolus (row-major `z * size + x`). Si indisponible : aucune hauteur. Le téléphone stocke le payload brut en SQLite (`seed_relief`, cache v6) et ne demande le relief que lorsque le calque Relief est actif (LOD 1024/4096/8192 blocs, 4 tuiles en vol max, timeout 6 s).
+
+### 4.14 `SEED_SEARCH` - `0x1D`
+Résultat d'une recherche avancée calculée sur le PC depuis la graine réelle.
+`i32 requestId`, `u8 kind` (1 structure la plus proche, 2 biome le plus proche, 3 combinaison de deux structures, 4 conditions de terrain), `u8 flags` (bit0 `SEED_SEARCH_UNAVAILABLE`), `string message` (≤ 512, lisible), `varint count` (≤ 32), puis `count × SearchResult` : `i32 x`, `i32 z` (point principal), `i32 x2`, `i32 z2` (second point pour les combinaisons), `i32 distance` (distance à l'origine ou score), `string id`, `string id2` (identifiants de structure/biome), `i32 extra` (écart de hauteur pour le terrain, distance A-B pour les combinaisons). Les résultats sont triés par pertinence.
+
 ## 5. Messages téléphone → PC
 
 ### 5.1 `SET_SUBSCRIPTIONS` — `0x20`
@@ -153,6 +161,12 @@ Queue P5 (si `CAP_SEED_MAP_V2`) : `u8 extFlags`, `u16 spanQuarts` (défaut = `si
 
 ### 5.7 `SEED_TERRAIN_REQUEST` — `0x26`
 `i32 requestId`, `string dimension`, `i32 chunkX`, `i32 chunkZ`. Le PC répond par `SEED_TERRAIN` avec le même `requestId` (2 workers, cache LRU 384 chunks, timeout 5 s → `SEED_TERRAIN_UNAVAILABLE`). Envoyé seulement si `CAP_SEED_TERRAIN` est présent et à fort zoom.
+
+### 5.8 `SEED_RELIEF_REQUEST` - `0x27`
+`i32 requestId`, `string dimension`, `i32 blockX`, `i32 blockZ` (coin de la tuile), `u16 spanBlocks`, `u16 size` (`size` 1-64, `spanBlocks` ≤ 8192, `spanBlocks ≥ size` et `spanBlocks % size == 0`, sinon erreur protocolaire). Le PC répond par `SEED_RELIEF` avec le même `requestId` (2 workers, cache LRU 512 tuiles, timeout 5 s → `SEED_RELIEF_UNAVAILABLE`). Envoyé seulement si `CAP_SEED_RELIEF` est présent et que le calque Relief est actif.
+
+### 5.9 `SEED_SEARCH_REQUEST` - `0x28`
+`i32 requestId`, `u8 kind` (1-4), `string dimension`, `i32 originX`, `i32 originZ`, `i32 maxRadius` (1-100000), `string primary` (≤ 128, mot-clé ou identifiant de structure/biome), `string secondary` (≤ 128), `i32 maxDistance` (0-100000 : écart de hauteur max pour le terrain, distance max entre les deux structures pour une combinaison), `i32 minRadius` (0-1024 : rayon de plat pour le terrain). Le PC répond par `SEED_SEARCH` avec le même `requestId` (1 worker, timeout 20 s, budget interne 16 s, cache LRU 64 recherches) : kind 1 parcourt les cellules de structures de 512 blocs en anneaux autour de l'origine, kind 2 échantillonne les biomes via `NoiseBiomeResolver` (grille grossière puis raffinement), kind 3 croise les cellules pour des paires de structures A/B, kind 4 vérifie biome + relief plat (9 hauteurs sur `minRadius`, écart ≤ `maxDistance`, rejet de l'eau sauf biome océan/rivière). Envoyé seulement si `CAP_SEED_SEARCH` est présent.
 
 ## 6. Débits et priorités
 

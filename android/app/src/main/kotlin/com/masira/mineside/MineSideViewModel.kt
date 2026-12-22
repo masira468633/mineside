@@ -13,6 +13,10 @@ import com.masira.mineside.map.MapStore
 import com.masira.mineside.map.MapUi
 import com.masira.mineside.map.RadarSettings
 import com.masira.mineside.map.SeedKey
+import com.masira.mineside.map.SeedReliefTile
+import com.masira.mineside.map.SeedSearchHit
+import com.masira.mineside.map.SeedSearchUi
+import com.masira.mineside.map.reliefKey
 import com.masira.mineside.map.SeedStructure
 import com.masira.mineside.map.SeedTile
 import com.masira.mineside.map.seedTerrainKey
@@ -168,6 +172,10 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
     private val seedTerrainPending = HashMap<Int, Pair<String, Long>>()
     private val seedStructFailed = HashSet<String>()
     private val seedTerrainFailed = HashSet<String>()
+    private val seedReliefPending = HashMap<Int, Pair<String, Long>>()
+    private val seedReliefFailed = HashSet<String>()
+    private var seedSearchPendingId: Int? = null
+    @Volatile private var seedReliefActive = false
     private var seedViewportJob: Job? = null
     private var seedRefillJob: Job? = null
     @Volatile
@@ -478,6 +486,9 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                 seedStructFailed.clear()
                 seedTerrainPending.clear()
                 seedTerrainFailed.clear()
+                seedReliefPending.clear()
+                seedReliefFailed.clear()
+                seedSearchPendingId = null
                 lastSeedViewport = null
                 seedLoadedDims.clear()
                 seedUnavailableStreak = 0
@@ -488,6 +499,8 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                     seedStructures = emptyMap(),
                     seedStructureCells = emptySet(),
                     seedTerrain = emptyMap(),
+                    seedRelief = emptyMap(),
+                    seedSearch = SeedSearchUi(),
                     seedUnavailable = wKey.isNotBlank() && wSeed == 0L,
                     revision = it.revision + 1,
                 )
@@ -529,6 +542,7 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
             }
             val storedStructs = if (wSeed != 0L) mapStore.loadSeedStructures(wKey, wSeed, dim) else emptyList()
             val storedTerrain = if (wSeed != 0L) mapStore.loadSeedTerrain(wKey, wSeed, dim) else emptyList()
+            val storedRelief = if (wSeed != 0L) mapStore.loadSeedRelief(wKey, wSeed, dim) else emptyList()
             val stats = mapStore.stats()
             _mapState.update { st ->
                 if (seq != loadSeq) return@update st
@@ -556,11 +570,19 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                     if (msg.columns.size < Protocol.MAP_COLUMNS * Protocol.MAP_COLUMN_BYTES) continue
                     mergedTerrain[seedTerrainKey(msg.dimension, msg.chunkX, msg.chunkZ)] = seedTerrainTile(msg)
                 }
+                val mergedRelief = HashMap(st.seedRelief)
+                for (payload in storedRelief) {
+                    val msg = runCatching { Messages.SeedRelief.decode(PayloadReader(payload)) }.getOrNull() ?: continue
+                    if (msg.flags and Protocol.SEED_RELIEF_UNAVAILABLE != 0) continue
+                    if (msg.heights.size < msg.size * msg.size) continue
+                    val tile = SeedReliefTile.from(msg)
+                    mergedRelief[tile.key] = tile
+                }
                 st.copy(
                     chunks = merged, waypoints = ways, waypointSets = buildSets(ways, st.waypointSets),
                     storedChunks = stats.first, storeBytes = stats.second,
                     seedTiles = mergedSeed, seedStructures = mergedStructs, seedStructureCells = cells,
-                    seedTerrain = mergedTerrain, revision = st.revision + 1,
+                    seedTerrain = mergedTerrain, seedRelief = mergedRelief, revision = st.revision + 1,
                 )
             }
         }
@@ -582,7 +604,8 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
             val loaded = mapStore.loadSeedTiles(wKey, wSeed, dimension)
             val loadedStructs = mapStore.loadSeedStructures(wKey, wSeed, dimension)
             val loadedTerrain = mapStore.loadSeedTerrain(wKey, wSeed, dimension)
-            if (loaded.isEmpty() && loadedStructs.isEmpty() && loadedTerrain.isEmpty()) return@launch
+            val loadedRelief = mapStore.loadSeedRelief(wKey, wSeed, dimension)
+            if (loaded.isEmpty() && loadedStructs.isEmpty() && loadedTerrain.isEmpty() && loadedRelief.isEmpty()) return@launch
             _mapState.update { st ->
                 val w = _state.value.world
                 if (w?.worldKey != wKey || w.seed != wSeed) return@update st
@@ -604,9 +627,17 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                     if (msg.columns.size < Protocol.MAP_COLUMNS * Protocol.MAP_COLUMN_BYTES) continue
                     terrain[seedTerrainKey(msg.dimension, msg.chunkX, msg.chunkZ)] = seedTerrainTile(msg)
                 }
+                val relief = HashMap(st.seedRelief)
+                for (payload in loadedRelief) {
+                    val msg = runCatching { Messages.SeedRelief.decode(PayloadReader(payload)) }.getOrNull() ?: continue
+                    if (msg.flags and Protocol.SEED_RELIEF_UNAVAILABLE != 0) continue
+                    if (msg.heights.size < msg.size * msg.size) continue
+                    val tile = SeedReliefTile.from(msg)
+                    relief[tile.key] = tile
+                }
                 st.copy(
                     seedTiles = merged, seedStructures = structs, seedStructureCells = cells,
-                    seedTerrain = terrain, revision = st.revision + 1,
+                    seedTerrain = terrain, seedRelief = relief, revision = st.revision + 1,
                 )
             }
         }
@@ -764,6 +795,7 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         }
         if (v2 && (stateNow.capabilities and Protocol.CAP_SEED_STRUCTURES) != 0) requestSeedStructures(vp)
         if (v2 && (stateNow.capabilities and Protocol.CAP_SEED_TERRAIN) != 0) requestSeedTerrain(vp)
+        if (v2 && seedReliefActive && (stateNow.capabilities and Protocol.CAP_SEED_RELIEF) != 0) requestSeedRelief(vp)
     }
 
     /** Structures déterministes : cellules de 512 blocs couvrant la vue (marge d'une demi-cellule). */
@@ -892,6 +924,157 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
+    }
+
+    /** Active/d?sactive les demandes de relief (calque Elevation) et relance la file. */
+    fun setSeedReliefActive(active: Boolean) {
+        if (seedReliefActive == active) return
+        seedReliefActive = active
+        if (active) scheduleSeedRefill()
+    }
+
+    /** Tuiles de relief (altitudes r?elles) couvrant la vue, LOD 1024/4096/8192 blocs, 32x32 points. */
+    private fun requestSeedRelief(vp: SeedViewport) {
+        if (!seedReliefActive) return
+        if (_mapState.value.seedUnavailable) return
+        val st = _mapState.value
+        val size = Protocol.SEED_RELIEF_DEFAULT_SIZE
+        val viewBlocks = maxOf(vp.x1 - vp.x0, vp.z1 - vp.z0)
+        val span = when {
+            viewBlocks <= SEED_LOD0_MAX_BLOCKS -> 1024
+            viewBlocks <= SEED_LOD1_MAX_BLOCKS -> 4096
+            else -> Protocol.SEED_RELIEF_MAX_SPAN_BLOCKS
+        }
+        val centerX = (vp.x0 + vp.x1) / 2.0
+        val centerZ = (vp.z0 + vp.z1) / 2.0
+        var txMin = Math.floorDiv(floor(vp.x0 - span / 2.0).toInt(), span)
+        var txMax = Math.floorDiv(floor(vp.x1 + span / 2.0).toInt(), span)
+        var tzMin = Math.floorDiv(floor(vp.z0 - span / 2.0).toInt(), span)
+        var tzMax = Math.floorDiv(floor(vp.z1 + span / 2.0).toInt(), span)
+        if (txMax - txMin + 1 > SEED_RELIEF_MAX_TILES_PER_VIEW) {
+            val ctx = Math.floorDiv(floor(centerX).toInt(), span)
+            txMin = ctx - SEED_RELIEF_MAX_TILES_PER_VIEW / 2
+            txMax = ctx + SEED_RELIEF_MAX_TILES_PER_VIEW / 2
+        }
+        if (tzMax - tzMin + 1 > SEED_RELIEF_MAX_TILES_PER_VIEW) {
+            val ctz = Math.floorDiv(floor(centerZ).toInt(), span)
+            tzMin = ctz - SEED_RELIEF_MAX_TILES_PER_VIEW / 2
+            tzMax = ctz + SEED_RELIEF_MAX_TILES_PER_VIEW / 2
+        }
+        val now = System.currentTimeMillis()
+        val batch = ArrayList<Pair<Int, SeedReliefReq>>()
+        synchronized(seedLock) {
+            val it = seedReliefPending.entries.iterator()
+            while (it.hasNext()) {
+                val e = it.next()
+                if (now - e.value.second > SEED_REQUEST_TIMEOUT_MS) it.remove()
+            }
+            val pendingKeys = HashSet<String>()
+            seedReliefPending.values.forEach { pendingKeys.add(it.first) }
+            val candidates = ArrayList<SeedReliefReq>()
+            for (tz in tzMin..tzMax) {
+                for (tx in txMin..txMax) {
+                    val bx = tx * span
+                    val bz = tz * span
+                    if (bx + span <= vp.x0 - span || bx >= vp.x1 + span ||
+                        bz + span <= vp.z0 - span || bz >= vp.z1 + span
+                    ) continue
+                    val key = reliefKey(vp.dimension, bx, bz, span)
+                    if (key in st.seedRelief || key in seedReliefFailed || key in pendingKeys) continue
+                    candidates.add(SeedReliefReq(vp.dimension, bx, bz, span, size))
+                }
+            }
+            candidates.sortBy { req ->
+                val dx = (req.blockX + span / 2.0) - centerX
+                val dz = (req.blockZ + span / 2.0) - centerZ
+                dx * dx + dz * dz
+            }
+            val dimPrefix = "${vp.dimension}|"
+            val loaded = st.seedRelief.keys.count { it.startsWith(dimPrefix) }
+            val remaining = (SEED_RELIEF_MAX_TILES - loaded - pendingKeys.size).coerceAtLeast(0)
+            val budget = (SEED_RELIEF_IN_FLIGHT - seedReliefPending.size)
+                .coerceAtLeast(0)
+                .coerceAtMost(SEED_RELIEF_PER_CALL)
+                .coerceAtMost(remaining)
+            for (i in 0 until minOf(budget, candidates.size)) {
+                val req = candidates[i]
+                val rid = seedNextRequestId++
+                seedReliefPending[rid] = reliefKey(req.dimension, req.blockX, req.blockZ, req.span) to now
+                batch.add(rid to req)
+            }
+        }
+        if (batch.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            for ((rid, req) in batch) {
+                if (!sessionIsReady()) {
+                    synchronized(seedLock) { seedReliefPending.remove(rid) }
+                    continue
+                }
+                send(Protocol.SEED_RELIEF_REQUEST) { w ->
+                    Messages.SeedReliefRequest(rid, req.dimension, req.blockX, req.blockZ, req.span, req.size).encode(w)
+                }
+                if (!sessionIsReady()) {
+                    synchronized(seedLock) { seedReliefPending.remove(rid) }
+                }
+            }
+        }
+    }
+
+    /** Recherche avanc?e c?t? PC : structure/biome le plus proche, combinaison, conditions de terrain. */
+    fun searchSeed(
+        kind: Int,
+        dimension: String,
+        originX: Int,
+        originZ: Int,
+        maxRadius: Int = 8000,
+        primary: String = "",
+        secondary: String = "",
+        maxDistance: Int = 0,
+        minRadius: Int = 0,
+    ) {
+        val world = _state.value.world
+        val caps = _state.value.capabilities
+        val base = SeedSearchUi(kind = kind, originX = originX, originZ = originZ)
+        if ((caps and Protocol.CAP_SEED_SEARCH) == 0) {
+            _mapState.update {
+                it.copy(seedSearch = base.copy(message = "Mets a jour le mod PC (protocole P6)."), revision = it.revision + 1)
+            }
+            return
+        }
+        if (world == null || world.seed == 0L) {
+            _mapState.update {
+                it.copy(seedSearch = base.copy(message = "Graine indisponible (fonctionne en solo)."), revision = it.revision + 1)
+            }
+            return
+        }
+        if (!sessionIsReady()) {
+            _mapState.update {
+                it.copy(seedSearch = base.copy(message = "Non connecte au PC."), revision = it.revision + 1)
+            }
+            return
+        }
+        val rid = synchronized(seedLock) {
+            val id = seedNextRequestId++
+            seedSearchPendingId = id
+            id
+        }
+        _mapState.update {
+            it.copy(seedSearch = base.copy(loading = true), revision = it.revision + 1)
+        }
+        val radius = maxRadius.coerceIn(1, Protocol.SEED_SEARCH_MAX_RADIUS)
+        val maxD = maxDistance.coerceIn(0, Protocol.SEED_SEARCH_MAX_RADIUS)
+        val minR = minRadius.coerceIn(0, 1024)
+        val p = primary.trim().take(128)
+        val s = secondary.trim().take(128)
+        viewModelScope.launch(Dispatchers.IO) {
+            send(Protocol.SEED_SEARCH_REQUEST) { w ->
+                Messages.SeedSearchRequest(rid, kind, dimension, originX, originZ, radius, p, s, maxD, minR).encode(w)
+            }
+        }
+    }
+
+    fun clearSeedSearch() {
+        _mapState.update { it.copy(seedSearch = SeedSearchUi(), revision = it.revision + 1) }
     }
 
     private fun checkPlayerLayerAndArrivals(p: PlayerUi) {
@@ -1240,7 +1423,7 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         val dimension = world.dimension
         viewModelScope.launch(Dispatchers.IO) {
             synchronized(seedLock) {
-                seedPending.clear(); seedStructPending.clear(); seedStructFailed.clear(); seedTerrainPending.clear(); seedTerrainFailed.clear()
+                seedPending.clear(); seedStructPending.clear(); seedStructFailed.clear(); seedTerrainPending.clear(); seedTerrainFailed.clear(); seedReliefPending.clear(); seedReliefFailed.clear(); seedSearchPendingId = null
             }
             if (wholeWorld) mapStore.clearWorld(worldKey) else mapStore.clearDimension(worldKey, dimension)
             synchronized(seedLock) {
@@ -1294,7 +1477,7 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                 loadedMapKey = null
                 loadedSeedTag = ""
                 synchronized(seedLock) {
-                    seedPending.clear(); seedStructPending.clear(); seedStructFailed.clear(); seedTerrainPending.clear(); seedTerrainFailed.clear()
+                    seedPending.clear(); seedStructPending.clear(); seedStructFailed.clear(); seedTerrainPending.clear(); seedTerrainFailed.clear(); seedReliefPending.clear(); seedReliefFailed.clear(); seedSearchPendingId = null
                     seedLoadedDims.clear(); seedUnavailableStreak = 0
                 }
                 withContext(Dispatchers.Main) { reloadLayer(force = true) }
@@ -1779,6 +1962,47 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                     }
                     scheduleSeedRefill()
                 }
+                Protocol.SEED_RELIEF -> {
+                    val msg = Messages.SeedRelief.decode(r)
+                    val expected = synchronized(seedLock) { seedReliefPending.remove(msg.requestId)?.first }
+                    if (expected == null) return
+                    val key = reliefKey(msg.dimension, msg.blockX, msg.blockZ, msg.spanBlocks)
+                    if (msg.flags and Protocol.SEED_RELIEF_UNAVAILABLE != 0) {
+                        synchronized(seedLock) { if (seedReliefFailed.size < 4096) seedReliefFailed.add(key) }
+                        return
+                    }
+                    if (msg.heights.size < msg.size * msg.size) return
+                    val world = _state.value.world ?: return
+                    val tile = SeedReliefTile.from(msg)
+                    _mapState.update { st ->
+                        st.copy(seedRelief = st.seedRelief + (key to tile), revision = st.revision + 1)
+                    }
+                    val payload = PayloadWriter().also { msg.encode(it) }.toByteArray()
+                    viewModelScope.launch(Dispatchers.IO) {
+                        mapStore.saveSeedRelief(world.worldKey, world.seed, msg.dimension, msg.blockX, msg.blockZ, msg.spanBlocks, payload)
+                    }
+                    scheduleSeedRefill()
+                }
+                Protocol.SEED_SEARCH -> {
+                    val msg = Messages.SeedSearch.decode(r)
+                    val currentId = synchronized(seedLock) { seedSearchPendingId }
+                    if (currentId != msg.requestId) return
+                    synchronized(seedLock) { seedSearchPendingId = null }
+                    val unavailable = (msg.flags and Protocol.SEED_SEARCH_UNAVAILABLE) != 0
+                    val hits = msg.results.map { SeedSearchHit.from(it) }
+                    _mapState.update { st ->
+                        val cur = st.seedSearch
+                        st.copy(
+                            seedSearch = cur.copy(
+                                kind = msg.kind,
+                                loading = false,
+                                results = if (unavailable) emptyList() else hits,
+                                message = if (unavailable) msg.message.ifBlank { "Recherche indisponible" } else msg.message,
+                            ),
+                            revision = st.revision + 1,
+                        )
+                    }
+                }
                 Protocol.GAME_EVENT -> {
                     // Événements : P3. Ignorés sans erreur.
                 }
@@ -1910,6 +2134,10 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
         const val SEED_TERRAIN_IN_FLIGHT = 4
         const val SEED_TERRAIN_PER_CALL = 4
         const val SEED_TERRAIN_MAX_CHUNKS = 64
+        const val SEED_RELIEF_IN_FLIGHT = 4
+        const val SEED_RELIEF_PER_CALL = 4
+        const val SEED_RELIEF_MAX_TILES = 96
+        const val SEED_RELIEF_MAX_TILES_PER_VIEW = 9
         const val SEED_REQUEST_TIMEOUT_MS = 6000L
     }
 }
@@ -1926,6 +2154,7 @@ private data class SeedViewport(
 
 private data class SeedStructReq(val dimension: String, val cellX: Int, val cellZ: Int)
 private data class SeedTerrainReq(val dimension: String, val chunkX: Int, val chunkZ: Int)
+private data class SeedReliefReq(val dimension: String, val blockX: Int, val blockZ: Int, val span: Int, val size: Int)
 
 private fun viewportOverlaps(vp: SeedViewport, key: SeedKey): Boolean {
     val margin = 128

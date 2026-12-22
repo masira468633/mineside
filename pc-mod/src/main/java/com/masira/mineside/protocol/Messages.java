@@ -755,6 +755,180 @@ public final class Messages {
 		}
 	}
 
+	/** Demande d'une tuile de relief : spanBlocks x spanBlocks blocs echantillonnes en size x size points. */
+	public record SeedReliefRequest(int requestId, String dimension, int blockX, int blockZ, int spanBlocks, int size) {
+		public void encode(PayloadWriter w) {
+			w.writeI32(requestId).writeString(dimension).writeI32(blockX).writeI32(blockZ).writeU16(spanBlocks)
+					.writeU16(size);
+		}
+
+		public static SeedReliefRequest decode(PayloadReader r) {
+			int requestId = r.readI32();
+			String dimension = r.readString();
+			int bx = r.readI32(), bz = r.readI32();
+			int span = r.readU16();
+			int size = r.readU16();
+			if (dimension.isEmpty() || dimension.length() > 128) {
+				throw new ProtocolException("Dimension relief invalide");
+			}
+			if (size < 1 || size > Protocol.SEED_RELIEF_MAX_SIZE) {
+				throw new ProtocolException("Taille de relief invalide: " + size);
+			}
+			if (span < size || span > Protocol.SEED_RELIEF_MAX_SPAN_BLOCKS || span % size != 0) {
+				throw new ProtocolException("Etendue de relief invalide: " + span + " (size " + size + ")");
+			}
+			return new SeedReliefRequest(requestId, dimension, bx, bz, span, size);
+		}
+	}
+
+	/**
+	 * Relief d'une tuile de la carte seed : hauteurs absolues (Y) en i16 row-major (z*size+x).
+	 * flags bit0 (SEED_RELIEF_UNAVAILABLE) : aucune hauteur.
+	 */
+	public record SeedRelief(int requestId, String dimension, int blockX, int blockZ, int spanBlocks, int size,
+			int flags, int minY, int maxY, short[] heights) {
+		public void encode(PayloadWriter w) {
+			w.writeI32(requestId).writeString(dimension).writeI32(blockX).writeI32(blockZ).writeU16(spanBlocks)
+					.writeU16(size).writeU8(flags).writeI16(minY).writeI16(maxY);
+			if ((flags & Protocol.SEED_RELIEF_UNAVAILABLE) == 0) {
+				for (short h : heights) {
+					w.writeI16(h);
+				}
+			}
+		}
+
+		public static SeedRelief decode(PayloadReader r) {
+			int requestId = r.readI32();
+			String dimension = r.readString();
+			int bx = r.readI32(), bz = r.readI32();
+			int span = r.readU16();
+			int size = r.readU16();
+			if (dimension.isEmpty() || dimension.length() > 128) {
+				throw new ProtocolException("Dimension relief invalide");
+			}
+			if (size < 1 || size > Protocol.SEED_RELIEF_MAX_SIZE) {
+				throw new ProtocolException("Taille de relief invalide: " + size);
+			}
+			if (span < size || span > Protocol.SEED_RELIEF_MAX_SPAN_BLOCKS || span % size != 0) {
+				throw new ProtocolException("Etendue de relief invalide: " + span + " (size " + size + ")");
+			}
+			int flags = r.readU8();
+			int minY = r.readI16();
+			int maxY = r.readI16();
+			int n = (flags & Protocol.SEED_RELIEF_UNAVAILABLE) != 0 ? 0 : size * size;
+			short[] heights = new short[n];
+			for (int i = 0; i < n; i++) {
+				heights[i] = (short) r.readI16();
+			}
+			return new SeedRelief(requestId, dimension, bx, bz, span, size, flags, minY, maxY, heights);
+		}
+
+		@Override
+		public boolean equals(Object o) {
+			if (this == o) {
+				return true;
+			}
+			if (!(o instanceof SeedRelief that)) {
+				return false;
+			}
+			return requestId == that.requestId && blockX == that.blockX && blockZ == that.blockZ
+					&& spanBlocks == that.spanBlocks && size == that.size && flags == that.flags
+					&& minY == that.minY && maxY == that.maxY
+					&& java.util.Objects.equals(dimension, that.dimension)
+					&& java.util.Arrays.equals(heights, that.heights);
+		}
+
+		@Override
+		public int hashCode() {
+			int h = java.util.Objects.hash(requestId, dimension, blockX, blockZ, spanBlocks, size, flags, minY, maxY);
+			return 31 * h + java.util.Arrays.hashCode(heights);
+		}
+	}
+
+	/** Demande de recherche avancee dans la carte seed (voir SEED_SEARCH_*). */
+	public record SeedSearchRequest(int requestId, int kind, String dimension, int originX, int originZ,
+			int maxRadius, String primary, String secondary, int maxDistance, int minRadius) {
+		public void encode(PayloadWriter w) {
+			w.writeI32(requestId).writeU8(kind).writeString(dimension).writeI32(originX).writeI32(originZ)
+					.writeI32(maxRadius).writeString(primary).writeString(secondary).writeI32(maxDistance)
+					.writeI32(minRadius);
+		}
+
+		public static SeedSearchRequest decode(PayloadReader r) {
+			int requestId = r.readI32();
+			int kind = r.readU8();
+			String dimension = r.readString();
+			int originX = r.readI32(), originZ = r.readI32();
+			int maxRadius = r.readI32();
+			String primary = r.readString();
+			String secondary = r.readString();
+			int maxDistance = r.readI32();
+			int minRadius = r.readI32();
+			if (dimension.isEmpty() || dimension.length() > 128) {
+				throw new ProtocolException("Dimension recherche invalide");
+			}
+			if (kind < Protocol.SEED_SEARCH_NEAREST_STRUCTURE || kind > Protocol.SEED_SEARCH_TERRAIN) {
+				throw new ProtocolException("Type de recherche invalide: " + kind);
+			}
+			if (maxRadius < 1 || maxRadius > Protocol.SEED_SEARCH_MAX_RADIUS) {
+				throw new ProtocolException("Rayon de recherche invalide: " + maxRadius);
+			}
+			if (primary.length() > 128 || secondary.length() > 128) {
+				throw new ProtocolException("Filtre de recherche trop long");
+			}
+			if (maxDistance < 0 || maxDistance > Protocol.SEED_SEARCH_MAX_RADIUS) {
+				throw new ProtocolException("Distance de recherche invalide: " + maxDistance);
+			}
+			if (minRadius < 0 || minRadius > 1024) {
+				throw new ProtocolException("Rayon de plat invalide: " + minRadius);
+			}
+			return new SeedSearchRequest(requestId, kind, dimension, originX, originZ, maxRadius, primary,
+					secondary, maxDistance, minRadius);
+		}
+	}
+
+	public record SearchResult(int x, int z, int x2, int z2, int distance, String id, String id2, int extra) {
+		public void encode(PayloadWriter w) {
+			w.writeI32(x).writeI32(z).writeI32(x2).writeI32(z2).writeI32(distance).writeString(id)
+					.writeString(id2).writeI32(extra);
+		}
+
+		public static SearchResult decode(PayloadReader r) {
+			return new SearchResult(r.readI32(), r.readI32(), r.readI32(), r.readI32(), r.readI32(),
+					r.readString(), r.readString(), r.readI32());
+		}
+	}
+
+	/** Resultat de recherche avancee : flags bit0 = indisponible, message lisible, resultats tries. */
+	public record SeedSearch(int requestId, int kind, int flags, String message, List<SearchResult> results) {
+		public void encode(PayloadWriter w) {
+			w.writeI32(requestId).writeU8(kind).writeU8(flags).writeString(message);
+			w.writeVarInt(results.size());
+			for (SearchResult e : results) {
+				e.encode(w);
+			}
+		}
+
+		public static SeedSearch decode(PayloadReader r) {
+			int requestId = r.readI32();
+			int kind = r.readU8();
+			int flags = r.readU8();
+			String message = r.readString();
+			if (message.length() > 512) {
+				throw new ProtocolException("Message de recherche trop long");
+			}
+			int count = r.readVarInt();
+			if (count < 0 || count > Protocol.SEED_SEARCH_MAX_RESULTS) {
+				throw new ProtocolException("Nombre de resultats invalide: " + count);
+			}
+			List<SearchResult> out = new ArrayList<>(count);
+			for (int i = 0; i < count; i++) {
+				out.add(SearchResult.decode(r));
+			}
+			return new SeedSearch(requestId, kind, flags, message, List.copyOf(out));
+		}
+	}
+
 	public record RequestSync(int flags) {
 		public void encode(PayloadWriter w) {
 			w.writeU8(flags);

@@ -40,6 +40,10 @@ public final class Protocol {
 	public static final int SEED_STRUCTURES = 0x1A;
 	/** Terrain de surface d'un chunk de la carte seed (PC -> telephone). */
 	public static final int SEED_TERRAIN = 0x1B;
+	/** Relief (altitudes de surface) d'une tuile de la carte seed (PC -> telephone). */
+	public static final int SEED_RELIEF = 0x1C;
+	/** Resultat d'une recherche avancee de la carte seed (PC -> telephone). */
+	public static final int SEED_SEARCH = 0x1D;
 
 	// Commandes téléphone -> PC
 	public static final int SET_SUBSCRIPTIONS = 0x20;
@@ -52,6 +56,10 @@ public final class Protocol {
 	public static final int SEED_STRUCTURES_REQUEST = 0x25;
 	/** Demande du terrain de surface d'un chunk de la carte seed (textures de blocs). */
 	public static final int SEED_TERRAIN_REQUEST = 0x26;
+	/** Demande d'une tuile de relief (altitudes) de la carte seed. */
+	public static final int SEED_RELIEF_REQUEST = 0x27;
+	/** Demande de recherche avancee (structure/biome le plus proche, combinaison, terrain). */
+	public static final int SEED_SEARCH_REQUEST = 0x28;
 
 	// Codes d'erreur
 	public static final int ERR_PROTOCOL_UNSUPPORTED = 1;
@@ -81,6 +89,10 @@ public final class Protocol {
 	public static final int CAP_SEED_STRUCTURES = 1024;
 	/** Carte seed : terrain de surface (blocs) pour le rendu texture (bit 11). */
 	public static final int CAP_SEED_TERRAIN = 2048;
+	/** Carte seed : relief (altitudes) pour le calque Elevation (bit 12). */
+	public static final int CAP_SEED_RELIEF = 4096;
+	/** Carte seed : recherches avancees cote PC (bit 13). */
+	public static final int CAP_SEED_SEARCH = 8192;
 
 	// Masques REQUEST_SYNC
 	public static final int SYNC_WORLD = 1;
@@ -159,4 +171,17 @@ public final class Protocol {
 	public static final int SEED_STRUCTURES_UNAVAILABLE = 1;
 	public static final int SEED_TERRAIN_UNAVAILABLE = 1;
 	public static final int SEED_TERRAIN_MAX_PALETTE = 256;
+	// Relief (calque Elevation)
+	public static final int SEED_RELIEF_UNAVAILABLE = 1;
+	public static final int SEED_RELIEF_DEFAULT_SIZE = 32;
+	public static final int SEED_RELIEF_MAX_SIZE = 64;
+	public static final int SEED_RELIEF_MAX_SPAN_BLOCKS = 8192;
+	// Recherche avancee
+	public static final int SEED_SEARCH_UNAVAILABLE = 1;
+	public static final int SEED_SEARCH_NEAREST_STRUCTURE = 1;
+	public static final int SEED_SEARCH_NEAREST_BIOME = 2;
+	public static final int SEED_SEARCH_STRUCTURE_COMBO = 3;
+	public static final int SEED_SEARCH_TERRAIN = 4;
+	public static final int SEED_SEARCH_MAX_RADIUS = 100000;
+	public static final int SEED_SEARCH_MAX_RESULTS = 32;
 }

@@ -282,6 +282,27 @@ class ProtocolTest {
         assertEquals(1, decodedTerrain.palette.size)
         assertArrayEquals(cols, decodedTerrain.columns)
 
+        val rreq = Messages.SeedReliefRequest(13, "minecraft:overworld", -512, 1024, 1024, 32)
+        assertEquals(rreq, roundTrip(encode { rreq.encode(it) }, Messages.SeedReliefRequest::decode))
+        val relief = Messages.SeedRelief(13, "minecraft:overworld", -512, 1024, 4, 2, 0, -1, 100, shortArrayOf(63, 64, -1, 100))
+        assertEquals(relief, roundTrip(encode { relief.encode(it) }, Messages.SeedRelief::decode))
+        val noRelief = Messages.SeedRelief(14, "minecraft:overworld", 0, 0, 4, 2, Protocol.SEED_RELIEF_UNAVAILABLE, 0, 0, shortArrayOf())
+        assertEquals(noRelief, roundTrip(encode { noRelief.encode(it) }, Messages.SeedRelief::decode))
+
+        val qureq = Messages.SeedSearchRequest(15, Protocol.SEED_SEARCH_TERRAIN, "minecraft:overworld", 120, -340, 8000, "plains", "", 5, 48)
+        assertEquals(qureq, roundTrip(encode { qureq.encode(it) }, Messages.SeedSearchRequest::decode))
+        val search = Messages.SeedSearch(
+            15, Protocol.SEED_SEARCH_TERRAIN, 0, "1 resultat",
+            listOf(Messages.SearchResult(512, -1024, 0, 0, 1234, "minecraft:plains", "", 3)),
+        )
+        assertEquals(search, roundTrip(encode { search.encode(it) }, Messages.SeedSearch::decode))
+        try {
+            val bad = Messages.SeedSearchRequest(15, 9, "minecraft:overworld", 0, 0, 8000, "", "", 0, 0)
+            Messages.SeedSearchRequest.decode(PayloadReader(encode { bad.encode(it) }))
+            fail("type de recherche invalide accepte")
+        } catch (expected: ProtocolException) {
+            // ok
+        }
         try {
             Messages.SeedMapRequest.decode(PayloadReader(FrameCodec.unhex(
                 "0000000100136d696e6563726166743a6f766572776f726c640000000000000000000000000000",

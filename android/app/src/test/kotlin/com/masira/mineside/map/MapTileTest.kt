@@ -96,4 +96,24 @@ class MapTileTest {
         assertTrue("cavité ouverte plus claire que la paroi", lum(open) > lum(wall) + 100)
         assertEquals(0xFF, (tile.colors[255] ushr 24) and 0xFF)
     }
+
+    @Test
+    fun decodesSeedReliefTile() {
+        val mc = Messages.SeedRelief(
+            4, "minecraft:overworld", -1024, 2048, 1024, 2, 0, 40, 110,
+            shortArrayOf(40, 70, 110, 63),
+        )
+        val tile = SeedReliefTile.from(mc)
+        assertEquals("minecraft:overworld", tile.dimension)
+        assertEquals(512, tile.stepBlocks)
+        assertEquals("minecraft:overworld|-1024|2048|1024", tile.key)
+        assertEquals(40, tile.heightAtLocal(0, 0))
+        assertEquals(70, tile.heightAtLocal(1, 0))
+        assertEquals(110, tile.heightAtLocal(0, 1))
+        assertEquals(63, tile.heightAtLocal(5, 5))
+        assertEquals(70, tile.heightAt(-1024 + 600, 2048 + 100))
+        assertEquals(110, tile.heightAt(-1024 + 10, 2048 + 600))
+        assertNotEquals(SeedReliefTile.elevationColor(40), SeedReliefTile.elevationColor(110))
+        assertEquals(tile, SeedReliefTile.from(mc))
+    }
 }

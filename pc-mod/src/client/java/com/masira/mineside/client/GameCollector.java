@@ -78,6 +78,8 @@ final class GameCollector implements LocalServer.Listener {
 	private final SeedMapService seedMap = new SeedMapService();
 	private final SeedStructureService seedStructures = new SeedStructureService();
 	private final SeedTerrainService seedTerrain = new SeedTerrainService();
+	private final SeedReliefService seedRelief = new SeedReliefService();
+	private final SeedSearchService seedSearch = new SeedSearchService(seedStructures);
 	private final long[] tickNanos = new long[TICK_SAMPLES];
 	private final Map<String, Map<String, Messages.MarkEntry>> autoMarks = new HashMap<>();
 	private final Map<String, Integer> markScanCursors = new HashMap<>();
@@ -187,6 +189,16 @@ final class GameCollector implements LocalServer.Listener {
 	}
 
 	@Override
+	public void onSeedReliefRequest(LocalServer.ClientSession session, Messages.SeedReliefRequest request) {
+		seedRelief.submit(server, session, request);
+	}
+
+	@Override
+	public void onSeedSearchRequest(LocalServer.ClientSession session, Messages.SeedSearchRequest request) {
+		seedSearch.submit(server, session, request);
+	}
+
+	@Override
 	public void onSessionClosed(LocalServer.ClientSession session) {
 		pending.removeIf(p -> p.session() == session);
 		map.onSessionClosed(session);
@@ -246,6 +258,8 @@ final class GameCollector implements LocalServer.Listener {
 		seedMap.tick(mc);
 		seedStructures.tick(mc);
 		seedTerrain.tick(mc);
+		seedRelief.tick(mc);
+		seedSearch.tick(mc);
 		LocalPlayer player = mc.player;
 		ClientLevel level = mc.level;
 		if (player == null || level == null) {

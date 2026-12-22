@@ -34,6 +34,11 @@ import com.masira.mineside.protocol.Messages.SeedTerrainChunk;
 import com.masira.mineside.protocol.Messages.SeedTerrainRequest;
 import com.masira.mineside.protocol.Messages.StructureEntry;
 import com.masira.mineside.protocol.Messages.SeedMapTile;
+import com.masira.mineside.protocol.Messages.SeedRelief;
+import com.masira.mineside.protocol.Messages.SeedReliefRequest;
+import com.masira.mineside.protocol.Messages.SeedSearch;
+import com.masira.mineside.protocol.Messages.SeedSearchRequest;
+import com.masira.mineside.protocol.Messages.SearchResult;
 import com.masira.mineside.protocol.Messages.SendChat;
 import com.masira.mineside.protocol.Messages.Effect;
 import com.masira.mineside.protocol.Messages.Error;
@@ -378,6 +383,31 @@ public class ProtocolTest {
 		assertEquals(1, decodedTerrain.palette().size());
 		assertEquals(0x40, decodedTerrain.columns()[0]);
 
+		SeedReliefRequest rreq = new SeedReliefRequest(13, "minecraft:overworld", -512, 1024, 1024, 32);
+		w = new PayloadWriter();
+		rreq.encode(w);
+		assertEquals(rreq, roundTrip(Protocol.SEED_RELIEF_REQUEST, w.toByteArray(), SeedReliefRequest::decode));
+		short[] heights = new short[] { 63, 64, -1, 100 };
+		SeedRelief relief = new SeedRelief(13, "minecraft:overworld", -512, 1024, 4, 2, 0, -1, 100, heights);
+		w = new PayloadWriter();
+		relief.encode(w);
+		assertEquals(relief, roundTrip(Protocol.SEED_RELIEF, w.toByteArray(), SeedRelief::decode));
+		SeedRelief noRelief = new SeedRelief(14, "minecraft:overworld", 0, 0, 4, 2,
+				Protocol.SEED_RELIEF_UNAVAILABLE, 0, 0, new short[0]);
+		w = new PayloadWriter();
+		noRelief.encode(w);
+		assertEquals(noRelief, roundTrip(Protocol.SEED_RELIEF, w.toByteArray(), SeedRelief::decode));
+
+		SeedSearchRequest qureq = new SeedSearchRequest(15, Protocol.SEED_SEARCH_TERRAIN,
+				"minecraft:overworld", 120, -340, 8000, "plains", "", 5, 48);
+		w = new PayloadWriter();
+		qureq.encode(w);
+		assertEquals(qureq, roundTrip(Protocol.SEED_SEARCH_REQUEST, w.toByteArray(), SeedSearchRequest::decode));
+		SeedSearch search = new SeedSearch(15, Protocol.SEED_SEARCH_TERRAIN, 0, "1 resultat",
+				List.of(new SearchResult(512, -1024, 0, 0, 1234, "minecraft:plains", "", 3)));
+		w = new PayloadWriter();
+		search.encode(w);
+		assertEquals(search, roundTrip(Protocol.SEED_SEARCH, w.toByteArray(), SeedSearch::decode));
 		try {
 			SeedMapRequest.decode(new PayloadReader(FrameCodec.unhex(
 					"0000000100136d696e6563726166743a6f766572776f726c640000000000000000000000000000")));

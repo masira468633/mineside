@@ -272,6 +272,50 @@ class MapStore(context: Context) {
         return out
     }
 
+    fun saveSeedRelief(
+        worldKey: String,
+        worldSeed: Long,
+        dimension: String,
+        blockX: Int,
+        blockZ: Int,
+        spanBlocks: Int,
+        payload: ByteArray,
+    ) {
+        try {
+            val cv = ContentValues().apply {
+                put("world", worldKey)
+                put("dim", dimension)
+                put("bx", blockX)
+                put("bz", blockZ)
+                put("span", spanBlocks)
+                put("seed", worldSeed)
+                put("payload", payload)
+                put("updated", System.currentTimeMillis())
+            }
+            helper.writableDatabase.insertWithOnConflict("seed_relief", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun loadSeedRelief(worldKey: String, worldSeed: Long, dimension: String): List<ByteArray> {
+        val out = ArrayList<ByteArray>()
+        try {
+            helper.readableDatabase.query(
+                "seed_relief", arrayOf("payload"),
+                "world = ? AND seed = ? AND dim = ?",
+                arrayOf(worldKey, worldSeed.toString(), dimension),
+                null, null, "updated ASC",
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val payload = c.getBlob(0) ?: continue
+                    out.add(payload)
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
     fun vacuum() {
         try {
             helper.writableDatabase.execSQL("VACUUM")
@@ -401,7 +445,7 @@ class MapStore(context: Context) {
         helper.close()
     }
 
-    private class Helper(context: Context) : SQLiteOpenHelper(context, "mineside_map.db", null, 5) {
+    private class Helper(context: Context) : SQLiteOpenHelper(context, "mineside_map.db", null, 6) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE IF NOT EXISTS chunks (" +
@@ -420,6 +464,7 @@ class MapStore(context: Context) {
             db.execSQL("CREATE INDEX IF NOT EXISTS waypoints_world_dim ON waypoints (world, dim)")
             createSeedTable(db)
             createSeedExtraTables(db)
+            createSeedReliefTable(db)
         }
 
         private fun createSeedTable(db: SQLiteDatabase) {
@@ -513,6 +558,19 @@ class MapStore(context: Context) {
                 }
                 createSeedExtraTables(db)
             }
+            if (oldVersion < 6) {
+                // Migration v5 -> v6 : cache des tuiles de relief (calque Elevation).
+                createSeedReliefTable(db)
+            }
+        }
+
+        private fun createSeedReliefTable(db: SQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS seed_relief (" +
+                    "world TEXT NOT NULL, dim TEXT NOT NULL, bx INTEGER NOT NULL, bz INTEGER NOT NULL, " +
+                    "span INTEGER NOT NULL, seed INTEGER NOT NULL, payload BLOB NOT NULL, updated INTEGER NOT NULL, " +
+                    "PRIMARY KEY (world, dim, bx, bz, span, seed))",
+            )
         }
     }
 }
