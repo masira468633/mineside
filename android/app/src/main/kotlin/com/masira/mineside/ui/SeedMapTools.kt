@@ -277,6 +277,11 @@ fun SeedSearchPanel(
             Protocol.SEED_SEARCH_STRUCTURE_COMBO -> {
                 McText("Structure A", px = 0.85f, color = McColors.TextDim)
                 McTextField(primary, { if (it.length <= 40) primary = it }, Modifier.fillMaxWidth(), placeholder = "village...", px = 1.0f)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    STRUCTURE_CHIPS.forEach { c ->
+                        McButton(c, { primary = c }, active = primary == c, height = 20.dp, fontPx = 0.78f)
+                    }
+                }
                 McText("Structure B", px = 0.85f, color = McColors.TextDim)
                 McTextField(secondary, { if (it.length <= 40) secondary = it }, Modifier.fillMaxWidth(), placeholder = "stronghold...", px = 1.0f)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(3.dp)) {

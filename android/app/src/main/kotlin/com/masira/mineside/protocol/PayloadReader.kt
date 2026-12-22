@@ -63,6 +63,9 @@ class PayloadReader(private val data: ByteArray) {
         while (true) {
             if (shift > 28) throw ProtocolException("varint trop long")
             val b = readU8()
+            if (shift == 28 && (b and 0xF8) != 0) {
+                throw ProtocolException("varint invalide (depassement 32 bits)")
+            }
             result = result or ((b and 0x7F) shl shift)
             if ((b and 0x80) == 0) return result
             shift += 7

@@ -490,8 +490,8 @@ fun SeedMapScreen(state: UiState, vm: MineSideViewModel, onDismiss: () -> Unit) 
                     }
                 }
 
-                // Terrain détaillé (vraies textures de blocs) par-dessus les biomes à fort zoom.
-                for (tile in terrainTiles) {
+                // Terrain détaillé (vraies textures de blocs) par-dessus les biomes uniquement à fort zoom.
+                if (scale >= MineSideViewModel.SEED_TERRAIN_MIN_PPB) for (tile in terrainTiles) {
                     val bx0 = tile.chunkX * 16.0
                     val bz0 = tile.chunkZ * 16.0
                     if (bx0 + 16.0 < cx - w / 2.0 / scale || bx0 > cx + w / 2.0 / scale ||

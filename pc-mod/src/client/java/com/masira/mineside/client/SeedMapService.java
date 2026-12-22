@@ -68,6 +68,7 @@ final class SeedMapService {
 	private final AtomicLong epoch = new AtomicLong();
 	private final ThreadLocal<Map<String, Habitat>> habitats = ThreadLocal.withInitial(HashMap::new);
 	private final ThreadLocal<Long> workerEpoch = ThreadLocal.withInitial(() -> -1L);
+	private volatile long lastServerId = 0L;
 	private final Map<TileKey, Messages.SeedMapTile> tileCache = new LinkedHashMap<>(256, 0.75f, true) {
 		@Override
 		protected boolean removeEldestEntry(Map.Entry<TileKey, Messages.SeedMapTile> eldest) {
@@ -101,7 +102,8 @@ final class SeedMapService {
 		IntegratedServer integrated = mc.getSingleplayerServer();
 		if (integrated == null) {
 			// Retour au menu titre / serveur en cours de fermeture : invalide caches et resolveurs.
-			if (epoch.get() == 0 || !queue.isEmpty()) {
+			if (lastServerId != 0L) {
+				lastServerId = 0L;
 				epoch.incrementAndGet();
 			}
 			synchronized (tileCache) {
@@ -109,6 +111,14 @@ final class SeedMapService {
 			}
 			queue.clear();
 			return;
+		}
+		long serverId = System.identityHashCode(integrated);
+		if (serverId != lastServerId) {
+			lastServerId = serverId;
+			epoch.incrementAndGet();
+			synchronized (tileCache) {
+				tileCache.clear();
+			}
 		}
 		while ((p = queue.poll()) != null) {
 			LocalServer.ClientSession session = p.session();
@@ -191,6 +201,10 @@ final class SeedMapService {
 		}
 		Messages.SeedMapTile tile = buildTile(habitat.resolver, req.requestId(), dim, req.quartX(), req.quartZ(),
 				req.quartY(), req.size(), req.spanQuarts());
+		if (myEpoch != epoch.get()) {
+			// Monde change pendant le calcul : ne pas polluer le cache du nouveau monde.
+			return unavailable(req);
+		}
 		synchronized (tileCache) {
 			tileCache.put(key, tile);
 		}

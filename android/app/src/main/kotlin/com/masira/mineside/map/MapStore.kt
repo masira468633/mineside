@@ -93,6 +93,7 @@ class MapStore(context: Context) {
             db.delete("seed_tiles", "world = ? AND dim = ?", arrayOf(worldKey, dimension))
             db.delete("seed_structures", "world = ? AND dim = ?", arrayOf(worldKey, dimension))
             db.delete("seed_terrain", "world = ? AND dim = ?", arrayOf(worldKey, dimension))
+            db.delete("seed_relief", "world = ? AND dim = ?", arrayOf(worldKey, dimension))
             vacuum()
         } catch (_: Exception) {
         }
@@ -105,6 +106,7 @@ class MapStore(context: Context) {
             db.delete("seed_tiles", "world = ?", arrayOf(worldKey))
             db.delete("seed_structures", "world = ?", arrayOf(worldKey))
             db.delete("seed_terrain", "world = ?", arrayOf(worldKey))
+            db.delete("seed_relief", "world = ?", arrayOf(worldKey))
             db.delete("waypoints", "world = ?", arrayOf(worldKey))
             vacuum()
         } catch (_: Exception) {

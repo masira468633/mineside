@@ -1,6 +1,15 @@
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
+}
+
+// Signature release : charger keystore.properties (ignore par git) s'il existe.
+// Sans ce fichier, l'APK release est signe avec la cle debug (installable, non publiable).
+val keystorePropsFile = rootProject.projectDir.resolve("keystore.properties")
+val keystoreProps = Properties().apply {
+  if (keystorePropsFile.isFile) keystorePropsFile.inputStream().use { load(it) }
 }
 
 android {
@@ -14,10 +23,27 @@ android {
     versionName = "0.1.0"
   }
 
+  signingConfigs {
+    if (keystorePropsFile.isFile) {
+      create("release") {
+        storeFile = rootProject.projectDir.resolve(keystoreProps.getProperty("storeFile"))
+        storePassword = keystoreProps.getProperty("storePassword")
+        keyAlias = keystoreProps.getProperty("keyAlias")
+        keyPassword = keystoreProps.getProperty("keyPassword")
+      }
+    }
+  }
+
   buildTypes {
     release {
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      signingConfig = if (keystorePropsFile.isFile) {
+        signingConfigs.getByName("release")
+      } else {
+        signingConfigs.getByName("debug")
+      }
     }
   }
   compileOptions {
@@ -27,7 +53,7 @@ android {
   buildFeatures {
     compose = true
     aidl = false
-    buildConfig = false
+    buildConfig = true
     shaders = false
   }
 

@@ -81,6 +81,9 @@ public final class PayloadReader {
 				throw new ProtocolException("varint trop long");
 			}
 			int b = readU8();
+			if (shift == 28 && (b & 0xF8) != 0) {
+				throw new ProtocolException("varint invalide (depassement 32 bits)");
+			}
 			result |= (b & 0x7F) << shift;
 			if ((b & 0x80) == 0) {
 				return result;

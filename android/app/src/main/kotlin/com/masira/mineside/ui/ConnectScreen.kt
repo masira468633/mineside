@@ -1,5 +1,6 @@
 package com.masira.mineside.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -23,9 +25,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.masira.mineside.ConnectionStatus
+import com.masira.mineside.R
 import com.masira.mineside.MineSideViewModel
 import com.masira.mineside.Transport
 import com.masira.mineside.UiState
@@ -57,9 +61,20 @@ fun ConnectScreen(state: UiState, vm: MineSideViewModel) {
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(modifier = Modifier.padding(top = 2.dp)) {
-                McText("MINESIDE", px = 3.0f, color = McColors.Gold)
-                McText("Écran secondaire Minecraft - 100 % local", px = 1.25f, color = McColors.TextDim)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(top = 2.dp),
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.logo_mark),
+                    contentDescription = null,
+                    modifier = Modifier.size(46.dp),
+                )
+                Column {
+                    McText("MINESIDE", px = 3.0f, color = McColors.Gold)
+                    McText("Écran secondaire Minecraft - 100 % local", px = 1.25f, color = McColors.TextDim)
+                }
             }
 
             McPanel(title = "LIAISON", modifier = Modifier.fillMaxWidth(), titlePx = 1.5f) {

@@ -550,8 +550,9 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                 merged.putAll(st.chunks)
                 val ways = (st.waypoints + storedWays).distinctBy { it.id }
                 val mergedSeed = if (storedSeed.isEmpty()) st.seedTiles else {
-                    val m = HashMap(st.seedTiles)
+                    val m = HashMap<SeedKey, SeedTile>()
                     storedSeed.forEach { m[it.key] = it }
+                    m.putAll(st.seedTiles)
                     m
                 }
                 val mergedStructs = HashMap(st.seedStructures)
@@ -610,7 +611,7 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                 val w = _state.value.world
                 if (w?.worldKey != wKey || w.seed != wSeed) return@update st
                 val merged = HashMap(st.seedTiles)
-                loaded.forEach { merged[it.key] = it }
+                loaded.forEach { merged.putIfAbsent(it.key, it) }
                 val structs = HashMap(st.seedStructures)
                 val cells = HashSet(st.seedStructureCells)
                 for ((cell, payload) in loadedStructs) {
@@ -1074,6 +1075,7 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun clearSeedSearch() {
+        synchronized(seedLock) { seedSearchPendingId = null }
         _mapState.update { it.copy(seedSearch = SeedSearchUi(), revision = it.revision + 1) }
     }
 
@@ -1439,6 +1441,11 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
                     waypointSets = if (wholeWorld) buildSets(emptyList(), emptyList()) else st.waypointSets,
                     deletedWaypoint = if (wholeWorld) null else st.deletedWaypoint,
                     seedTiles = if (wholeWorld) emptyMap() else st.seedTiles.filterValues { it.dimension != dimension },
+                    seedStructures = if (wholeWorld) emptyMap() else st.seedStructures.filterKeys { !it.startsWith("$dimension|") },
+                    seedStructureCells = if (wholeWorld) emptySet() else st.seedStructureCells.filterTo(HashSet()) { !it.startsWith("$dimension|") },
+                    seedTerrain = if (wholeWorld) emptyMap() else st.seedTerrain.filterKeys { !it.startsWith("$dimension|") },
+                    seedRelief = if (wholeWorld) emptyMap() else st.seedRelief.filterKeys { !it.startsWith("$dimension|") },
+                    seedSearch = if (wholeWorld || st.dimension == dimension) SeedSearchUi() else st.seedSearch,
                     selectedWaypointId = if (wholeWorld) null else st.selectedWaypointId,
                     trackedWaypointId = if (wholeWorld) null else st.trackedWaypointId?.takeIf { id -> st.waypoints.any { it.id == id && it.dimension == st.dimension } },
                     storedChunks = stats.first, storeBytes = stats.second,
@@ -2114,7 +2121,7 @@ class MineSideViewModel(application: Application) : AndroidViewModel(application
     }
 
     companion object {
-        const val APP_VERSION = "0.1.0"
+        const val APP_VERSION = BuildConfig.VERSION_NAME
         const val MAP_RADIUS_CHUNKS = 6
         const val SEED_MAP_QUART_Y = 16
         const val SEED_MAX_IN_FLIGHT = 6

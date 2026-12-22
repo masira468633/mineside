@@ -87,6 +87,7 @@ final class LocalServer {
 		volatile boolean ready;
 		volatile Messages.Subscriptions subscriptions = Messages.Subscriptions.defaults();
 		volatile long lastPongMs;
+		int pairAttempts;
 		/** Chunks carte déjà envoyés à cette session, par dimension (accès concurrents client/lecteur). */
 		final Map<String, java.util.Set<Long>> sentChunks = new java.util.concurrent.ConcurrentHashMap<>();
 		/** Empreintes des derniers payloads envoyés (clé mode#chunk) pour détecter les constructions. */
@@ -323,6 +324,10 @@ final class LocalServer {
 					return false;
 				}
 				Messages.Pair pair = Messages.Pair.decode(r);
+				if (++session.pairAttempts > 5) {
+					sendError(session, Protocol.ERR_RATE_LIMITED, "Trop de tentatives d'appairage");
+					return false;
+				}
 				if (!isPairingOpen()) {
 					sendError(session, Protocol.ERR_PAIR_DENIED, "Fenêtre d'appairage fermée : fais /mineside pair sur le PC");
 					return false;
@@ -572,6 +577,8 @@ final class LocalServer {
 			if (!session.closed.get()) {
 				LOGGER.debug("Écriture MineSide interrompue ({}): {}", session.remote, e.toString());
 			}
+		} catch (RuntimeException e) {
+			LOGGER.warn("Écriture MineSide en échec ({}): {}", session.remote, e.toString());
 		} finally {
 			closeSession(session, "writer terminé");
 		}

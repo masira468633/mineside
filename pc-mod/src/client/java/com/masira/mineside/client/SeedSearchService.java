@@ -67,7 +67,7 @@ final class SeedSearchService {
 				Thread t = new Thread(r, "mineside-seedsearch");
 				t.setDaemon(true);
 				return t;
-			}, new ThreadPoolExecutor.DiscardPolicy());
+			}, new ThreadPoolExecutor.AbortPolicy());
 	private final Map<Key, Messages.SeedSearch> cache = new LinkedHashMap<>(32, 0.75f, true) {
 		@Override
 		protected boolean removeEldestEntry(Map.Entry<Key, Messages.SeedSearch> eldest) {
@@ -84,7 +84,8 @@ final class SeedSearchService {
 		if (request == null || session == null) {
 			return;
 		}
-		if (queue.size() >= 8 || executor.getQueue().size() >= 16) {
+		if (queue.size() >= 8 || executor.getQueue().size() + executor.getActiveCount() >= 8) {
+			send(server, session, unavailable(request, "Trop de recherches en cours, reessaie dans un instant"));
 			return;
 		}
 		queue.offer(new Pending(server, session, request, System.currentTimeMillis()));
@@ -124,22 +125,23 @@ final class SeedSearchService {
 			}
 			final LocalServer server = p.server();
 			final long createdAt = p.createdAt();
-			executor.execute(() -> {
-				try {
-					if (session.closed.get() || !session.ready || System.currentTimeMillis() - createdAt > TIMEOUT_MS) {
-						return;
+			try {
+				executor.execute(() -> {
+					try {
+						if (session.closed.get() || !session.ready) {
+							return;
+						}
+						Messages.SeedSearch out = compute(level, req, createdAt + WORK_BUDGET_MS);
+						send(server, session, out);
+					} catch (Throwable t) {
+						LOGGER.warn("Carte seed : echec recherche ({}, {}): {}", req.kind(), req.dimension(),
+								t.toString());
+						send(server, session, unavailable(req, "Recherche impossible"));
 					}
-					Messages.SeedSearch out = compute(level, req, createdAt + WORK_BUDGET_MS);
-					if (System.currentTimeMillis() - createdAt > TIMEOUT_MS) {
-						return;
-					}
-					send(server, session, out);
-				} catch (Throwable t) {
-					LOGGER.warn("Carte seed : echec recherche ({}, {}): {}", req.kind(), req.dimension(),
-							t.toString());
-					send(server, session, unavailable(req, "Recherche impossible"));
-				}
-			});
+				});
+			} catch (java.util.concurrent.RejectedExecutionException e) {
+				send(server, session, unavailable(req, "Recherche annulee : file pleine"));
+			}
 		}
 	}
 
@@ -187,6 +189,7 @@ final class SeedSearchService {
 		Messages.StructureEntry best = null;
 		double bestDist = Double.MAX_VALUE;
 		int evaluated = 0;
+		boolean limited = false;
 		outer:
 		for (int r = 0; r <= maxRing; r++) {
 			for (int dz = -r; dz <= r; dz++) {
@@ -195,6 +198,7 @@ final class SeedSearchService {
 						continue;
 					}
 					if (evaluated >= MAX_STRUCT_CELLS || System.currentTimeMillis() > deadline) {
+						limited = true;
 						break outer;
 					}
 					evaluated++;
@@ -215,10 +219,13 @@ final class SeedSearchService {
 			}
 		}
 		if (best == null) {
-			return result(req, "Aucune structure trouvee dans le rayon", List.of());
+			return result(req, limited
+					? "Recherche partielle (limite atteinte) : aucune structure trouvee jusque-la, reduis le rayon"
+					: "Aucune structure trouvee dans le rayon", List.of());
 		}
-		return result(req, "", List.of(new Messages.SearchResult(best.locateX(), best.locateZ(), 0, 0,
-				(int) Math.round(bestDist), best.id(), "", 0)));
+		return result(req, limited ? "Resultat partiel : la recherche s'est arretee avant la fin du rayon" : "",
+				List.of(new Messages.SearchResult(best.locateX(), best.locateZ(), 0, 0,
+						(int) Math.round(bestDist), best.id(), "", 0)));
 	}
 
 	// ------------------------------------------------------------ biome le plus proche
@@ -231,65 +238,80 @@ final class SeedSearchService {
 		int ox = req.originX(), oz = req.originZ();
 		int radius = req.maxRadius();
 		int step = Math.max(32, ((radius + 79) / 80 + 3) / 4 * 4);
-		int maxRing = Math.max(1, radius / step);
+		int fineStep = 4;
+		int qr = Math.max(1, step / 8);
+		int reach = qr * fineStep;
+		int maxRing = Math.max(1, (radius + reach) / step + 1);
 		ChunkGenerator generator = level.getChunkSource().getGenerator();
 		BiomeSource source = generator.getBiomeSource();
 		RandomState randomState = level.getChunkSource().randomState();
 		SamplerContext ctx = SamplerContext.builder().enableCaches().build();
+		int bestX = 0, bestZ = 0;
+		String bestId = null;
+		double bestDist = Double.MAX_VALUE;
+		boolean timedOut = false;
 		try {
 			NoiseBiomeResolver resolver = source.createResolver(randomState.createClimateSampler(ctx));
-			List<int[]> coarse = new ArrayList<>();
+			scan:
 			for (int r = 0; r <= maxRing; r++) {
-				if (System.currentTimeMillis() > deadline) {
-					break;
-				}
-				coarse.clear();
 				for (int dz = -r; dz <= r; dz++) {
+					if ((dz & 7) == 0 && System.currentTimeMillis() > deadline) {
+						timedOut = true;
+						break scan;
+					}
 					for (int dx = -r; dx <= r; dx++) {
 						if (Math.max(Math.abs(dx), Math.abs(dz)) != r) {
 							continue;
 						}
-						int bx = ox + dx * step, bz = oz + dz * step;
-						String id = biomeAt(resolver, bx, bz);
-						if (id != null && matchesId(id, filter)) {
-							coarse.add(new int[] { bx, bz });
+						int cbx = ox + dx * step, cbz = oz + dz * step;
+						double coarseDist = Math.hypot((double) cbx - ox, (double) cbz - oz);
+						// Le point affine le plus proche est a coarseDist - reach : inutile de raffiner au-dela.
+						if (bestId != null && coarseDist - reach * 1.5 > bestDist) {
+							continue;
+						}
+						String cid = biomeAt(resolver, cbx, cbz);
+						if (cid == null || !matchesId(cid, filter)) {
+							continue;
+						}
+						for (int qz = -qr; qz <= qr; qz++) {
+							if (System.currentTimeMillis() > deadline) {
+								timedOut = true;
+								break scan;
+							}
+							for (int qx = -qr; qx <= qr; qx++) {
+								int bx = cbx + qx * fineStep, bz = cbz + qz * fineStep;
+								String id = biomeAt(resolver, bx, bz);
+								if (id == null || !matchesId(id, filter)) {
+									continue;
+								}
+								double d = Math.hypot((double) bx - ox, (double) bz - oz);
+								if (d <= radius && d < bestDist) {
+									bestDist = d;
+									bestX = bx;
+									bestZ = bz;
+									bestId = id;
+									if (bestDist <= 0.0) {
+										break scan;
+									}
+								}
+							}
 						}
 					}
 				}
-				if (coarse.isEmpty()) {
-					continue;
-				}
-				int bestX = 0, bestZ = 0;
-				String bestId = null;
-				double bestDist = Double.MAX_VALUE;
-				int fineStep = 4;
-				int band = Math.max(1, step / 2);
-				int qr = Math.max(1, band / 4);
-				for (int[] h : coarse) {
-					for (int qz = -qr; qz <= qr; qz++) {
-						for (int qx = -qr; qx <= qr; qx++) {
-							int bx = h[0] + qx * fineStep, bz = h[1] + qz * fineStep;
-							String id = biomeAt(resolver, bx, bz);
-							if (id == null || !matchesId(id, filter)) {
-								continue;
-							}
-							double d = Math.hypot((double) bx - ox, (double) bz - oz);
-							if (d <= radius && d < bestDist) {
-								bestDist = d;
-								bestX = bx;
-								bestZ = bz;
-								bestId = id;
-							}
-						}
-					}
-				}
-				if (bestId != null) {
-					return result(req, "", List.of(new Messages.SearchResult(bestX + 2, bestZ + 2, 0, 0,
-							(int) Math.round(bestDist), bestId, "", 0)));
+				// Les anneaux suivants sont a au moins (r+1)*step - reach de l'origine.
+				if (bestId != null && ((r + 1L) * step - reach) >= bestDist) {
+					break;
 				}
 			}
 		} finally {
 			ctx.clearCaches();
+		}
+		if (bestId != null) {
+			return result(req, "", List.of(new Messages.SearchResult(bestX + 2, bestZ + 2, 0, 0,
+					(int) Math.round(bestDist), bestId, "", 0)));
+		}
+		if (timedOut) {
+			return result(req, "Recherche de biome interrompue (delai depasse) : reduis le rayon", List.of());
 		}
 		return result(req, "Aucun biome trouve dans le rayon", List.of());
 	}
@@ -322,6 +344,7 @@ final class SeedSearchService {
 		int evaluated = 0;
 		List<Messages.SearchResult> pairs = List.of();
 		int bestScore = Integer.MAX_VALUE;
+		boolean limited = false;
 		outer:
 		for (int r = 0; r <= maxRing; r++) {
 			boolean changed = false;
@@ -331,6 +354,7 @@ final class SeedSearchService {
 						continue;
 					}
 					if (evaluated >= MAX_STRUCT_CELLS || System.currentTimeMillis() > deadline) {
+						limited = true;
 						break outer;
 					}
 					evaluated++;
@@ -348,16 +372,29 @@ final class SeedSearchService {
 				}
 			}
 			if (changed && !as.isEmpty() && !bs.isEmpty()) {
+				// Produit cartesien trop grand : garder les structures les plus proches de l'origine.
 				if ((long) as.size() * (long) bs.size() > 60000L) {
-					break;
+					as.sort(Comparator.comparingInt(Hit::distance));
+					bs.sort(Comparator.comparingInt(Hit::distance));
+					as = new ArrayList<>(as.subList(0, Math.min(as.size(), 300)));
+					bs = new ArrayList<>(bs.subList(0, Math.min(bs.size(), 200)));
 				}
 				List<Messages.SearchResult> found = new ArrayList<>();
+				java.util.Set<String> seen = new java.util.HashSet<>();
 				int ringBest = Integer.MAX_VALUE;
 				for (Hit a : as) {
 					for (Hit b : bs) {
+						if (sameStructure(a, b)) {
+							continue;
+						}
 						double d = Math.hypot((double) a.entry().locateX() - b.entry().locateX(),
 								(double) a.entry().locateZ() - b.entry().locateZ());
 						if (d > maxPair) {
+							continue;
+						}
+						String dedupe = a.entry().locateX() + ":" + a.entry().locateZ() + ":"
+								+ b.entry().locateX() + ":" + b.entry().locateZ();
+						if (!seen.add(dedupe)) {
 							continue;
 						}
 						int score = Math.min(a.distance(), b.distance());
@@ -374,14 +411,19 @@ final class SeedSearchService {
 					bestScore = Math.min(bestScore, ringBest);
 				}
 			}
-			if (bestScore != Integer.MAX_VALUE && (r * (long) cell - (cell - 1)) > bestScore) {
+			// Une paire meilleure exige A ou B plus proche que bestScore ; B peut etre jusqu'a maxPair de A.
+			if (bestScore != Integer.MAX_VALUE
+					&& ((r + 1L) * cell) > (long) bestScore + maxPair) {
 				break;
 			}
 		}
 		if (pairs.isEmpty()) {
-			return result(req, "Aucune combinaison trouvee dans le rayon", List.of());
+			return result(req, limited
+					? "Recherche partielle (limite atteinte) : aucune combinaison trouvee jusque-la, reduis le rayon"
+					: "Aucune combinaison trouvee dans le rayon", List.of());
 		}
-		return result(req, "", List.copyOf(pairs));
+		return result(req, limited ? "Resultat partiel : la recherche s'est arretee avant la fin du rayon" : "",
+				List.copyOf(pairs));
 	}
 
 	// ------------------------------------------------------------ conditions de terrain
@@ -399,10 +441,12 @@ final class SeedSearchService {
 		RandomState randomState = level.getChunkSource().randomState();
 		SamplerContext ctx = SamplerContext.builder().enableCaches().build();
 		int candidates = 0;
+		boolean limited = false;
 		try {
 			NoiseBiomeResolver resolver = source.createResolver(randomState.createClimateSampler(ctx));
 			for (int r = 0; r <= maxRing; r++) {
 				if (System.currentTimeMillis() > deadline) {
+					limited = true;
 					break;
 				}
 				List<Messages.SearchResult> found = new ArrayList<>();
@@ -412,6 +456,7 @@ final class SeedSearchService {
 							continue;
 						}
 						if (candidates++ >= MAX_TERRAIN_CANDIDATES || System.currentTimeMillis() > deadline) {
+							limited = true;
 							break;
 						}
 						int bx = ox + dx * step, bz = oz + dz * step;
@@ -423,10 +468,13 @@ final class SeedSearchService {
 							continue;
 						}
 						if (!filter.isEmpty()) {
-							boolean cornersOk = matchesId(String.valueOf(biomeAt(resolver, bx - minRadius, bz - minRadius)), filter)
-									&& matchesId(String.valueOf(biomeAt(resolver, bx + minRadius, bz - minRadius)), filter)
-									&& matchesId(String.valueOf(biomeAt(resolver, bx - minRadius, bz + minRadius)), filter)
-									&& matchesId(String.valueOf(biomeAt(resolver, bx + minRadius, bz + minRadius)), filter);
+							String c1 = biomeAt(resolver, bx - minRadius, bz - minRadius);
+							String c2 = biomeAt(resolver, bx + minRadius, bz - minRadius);
+							String c3 = biomeAt(resolver, bx - minRadius, bz + minRadius);
+							String c4 = biomeAt(resolver, bx + minRadius, bz + minRadius);
+							boolean cornersOk = c1 != null && c2 != null && c3 != null && c4 != null
+									&& matchesId(c1, filter) && matchesId(c2, filter)
+									&& matchesId(c3, filter) && matchesId(c4, filter);
 							if (!cornersOk) {
 								continue;
 							}
@@ -453,7 +501,9 @@ final class SeedSearchService {
 								}
 							}
 						}
-						if (centerH <= SEA_LEVEL && !isWaterBiome(centerBiome)) {
+						// getFirstOccupiedHeight renvoie le Y du bloc occupe le plus haut : un sommet a 63
+						// (niveau de mer) est emerge, seuls les sommets sous 63 sont sous l'eau.
+						if (centerH < SEA_LEVEL && !isWaterBiome(centerBiome)) {
 							continue;
 						}
 						int delta = maxH - minH;
@@ -470,16 +520,27 @@ final class SeedSearchService {
 				if (!found.isEmpty()) {
 					found.sort(Comparator.comparingInt(Messages.SearchResult::distance)
 							.thenComparingInt(Messages.SearchResult::extra));
-					return result(req, "", found.size() > 16 ? List.copyOf(found.subList(0, 16)) : List.copyOf(found));
+					return result(req, limited ? "Resultat partiel : la recherche s'est arretee avant la fin du rayon" : "",
+							found.size() > 16 ? List.copyOf(found.subList(0, 16)) : List.copyOf(found));
 				}
 			}
 		} finally {
 			ctx.clearCaches();
 		}
-		return result(req, "Aucun terrain correspondant dans le rayon", List.of());
+		return result(req, limited
+				? "Recherche partielle (limite atteinte) : aucun terrain trouve jusque-la, reduis le rayon"
+				: "Aucun terrain correspondant dans le rayon", List.of());
 	}
 
 	// ------------------------------------------------------------ utilitaires
+
+	private static boolean sameStructure(Hit a, Hit b) {
+		if (a == b) {
+			return true;
+		}
+		return a.entry().locateX() == b.entry().locateX() && a.entry().locateZ() == b.entry().locateZ()
+				&& a.entry().id().equals(b.entry().id());
+	}
 
 	private static boolean isWaterBiome(String id) {
 		String path = id.contains(":") ? id.substring(id.indexOf(':') + 1) : id;

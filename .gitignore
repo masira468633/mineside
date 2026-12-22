@@ -22,13 +22,19 @@
 # Local / secrets / runtime
 *.log
 *.keystore
+*.jks
 *.p12
 *.pfx
+keystore.properties
+signing.properties
 local.properties
 run/
 config/
 identity
+identity.key
+identity.crt
 devices.json
+example minimap/
 
 # OS
 Thumbs.db

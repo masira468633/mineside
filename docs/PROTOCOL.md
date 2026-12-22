@@ -1,19 +1,19 @@
-# Protocole MineSide v1 (brouillon)
+# Protocole MineSide v1
 
-Statut : **brouillon de conception** (2026-12-20), à geler au début de P1. Toute implémentation doit produire des vecteurs de test golden partagés.
+Statut : **v1 implémenté et gelé** (mod PC Java + client Android Kotlin, compatibles P1→P6). Évolutions compatibles uniquement par ajout de champs en fin de payload (le récepteur ignore le reliquat) ; vecteurs de test golden et tests round-trip partagés Java/Kotlin (`ProtocolTest`).
 
 ## 1. Transport et découverte
 
 - **TCP** sur le port `27431` (configurable côté mod), flux unique, messages framing binaire ci-dessous.
 - **TLS 1.3** obligatoire avant tout message applicatif (pas de repli TLS 1.2 : Android 13+ et Java 25 le supportent en natif).
-- **Certificat serveur** : ECDSA P-256 auto-signé, généré au premier lancement du mod, clé privée + certificat dans `config/mineside/identity` (permissions utilisateur). Le téléphone épingle le hash SHA-256 de la clé publique SPKI (SubjectPublicKeyInfo).
+- **Certificat serveur** : ECDSA P-256 auto-signé, généré au premier lancement du mod, clé privée + certificat dans `config/mineside/identity.key` et `config/mineside/identity.crt` (permissions utilisateur). Le téléphone épingle le hash SHA-256 de la clé publique SPKI (SubjectPublicKeyInfo).
 - **Code d'appairage** : `code = (3 premiers octets de SHA-256(SPKI)) mod 1 000 000`, formaté en 6 chiffres avec zéros initiaux. Affiché par le PC et recalculé par le téléphone depuis le certificat reçu : si les deux codes diffèrent, l'utilisateur refuse (protection anti-MITM à l'appairage).
-- **Découverte Wi-Fi (optionnelle)** : le téléphone diffuse en UDP broadcast sur `27432` le datagramme ASCII `MINESIDE?1`; le PC répond en unicast `MINESIDE!1 <nom> <port>`. Aucune donnée sensible. Repli : IP saisie à la main.
+- **Découverte Wi-Fi** : non implémentée à ce jour ; l'IP et le port sont saisis à la main dans l'application.
 - **USB** : `adb reverse tcp:27431 tcp:27431` côté PC ; le téléphone se connecte à `127.0.0.1:27431` (même protocole, TLS compris).
 
 ## 2. Trame
 
-Tous les entiers sont en **gros-boutiste** (network order).
+Tous les entiers sont en **gros-boutiste** (network order), **sauf** `HELLO_ACK.capabilities` (u16 little-endian, octet bas d'abord, pour la rétrocompatibilité P3 — voir §3).
 
 ```
  0        1        2        3        4        5        6        7
@@ -94,14 +94,14 @@ Le payload est compressé (`flags & 0x01`) au-delà de 64 octets.
 `string dimension`, `i32 chunkX`, `i32 chunkZ`, `u8 kind` (optionnel en fin de payload : `0` surface par défaut, `1` grotte), `i32 y` (optionnel, tranche Y pour les grottes, `0` par défaut) — le PC n'a plus ce chunk en rayon (ou a changé de mode / de tranche Y en grotte) ; le téléphone **conserve** les données en base (carte explorée) et les retire seulement de la mémoire de rendu de la couche courante.
 
 ### 4.7 `GAME_EVENT` — `0x16`
-`u8 eventType`, `i64 clientTimeMs`, puis selon le type :
+**Format défini mais non émis par le mod à ce jour** (réservé P3+ : le téléphone ignore les messages inconnus). `u8 eventType`, `i64 clientTimeMs`, puis selon le type :
 - `1 BLOCK_BROKEN` : `f64 x, f64 y, f64 z, string blockId` ;
 - `2 BLOCK_PLACED` : idem ;
 - `3 PLAYER_DEATH` : `f64 x, f64 y, f64 z, string message` ;
 - `4 ENTITY_KILLED` : `string entityId, f64 x, f64 y, f64 z` ;
 - `5 PLAYER_HURT` : `f32 amount, string source` ;
 - `6 ADVANCEMENT` : `string advancementId` ;
-- `7 CHAT` (uniquement si activé dans la config PC) : `string text` ;
+- `7 CHAT` : `string text` (option `allowRemoteChat` : en multijoueur, le chat venu du téléphone n'est envoyé que si l'option est activée ; en solo, toujours) ;
 - `8 ITEM_CRAFTED` (optionnel P3) : `string itemId, varint count` ;
 - `9 SESSION_START` / `10 SESSION_END` : `string worldKey`.
 Les événements sont best-effort et peuvent être agrégés (ex. compteurs) ; le téléphone doit tolérer leur perte sans casser ses stats (recalcul sur `INVENTORY_FULL`/`PLAYER_STATE` quand possible).
@@ -173,11 +173,11 @@ Queue P5 (si `CAP_SEED_MAP_V2`) : `u8 extFlags`, `u16 spanQuarts` (défaut = `si
 - Ordre de service sur le PC : `PONG`/contrôle > `ERROR` > état joueur/monde > événements > carte.
 - État joueur : max 10 Hz sur changement, heartbeat 1 Hz. Monde : heartbeat 5 s. Inventaire : full à la connexion + deltas.
 - Carte : max 1 chunk / 50 ms (initial ou vérification temps réel) ; file bornée ; les chunks les plus proches du joueur passent en priorité ; `CHUNK_UNLOAD` ne bloque jamais. Entités : ~4 Hz, ≤ 128 entrées par instantané.
-- Backpressure : si la socket n'écrit pas assez vite (file sortante > 256 Ko), on abandonne les `MAP_CHUNK` les plus anciens (le téléphone redemandera via `REQUEST_SYNC`) ; jamais de perte silencieuse d'état/inventaire.
-- Limite d'entrée téléphone → PC : 128 Ko/s et 64 messages/s ; au-delà `ERROR RATE_LIMITED`.
+- Backpressure : chaque session a une file sortante bornée à 1024 trames. Les trames carte (`MAP_CHUNK`, terrain, relief, seed, structures) utilisent `sendMap` : si la file dépasse 128 trames, la **nouvelle** trame carte est abandonnée (le téléphone redemande plus tard) sans fermer la session. Les autres messages (`send`/`broadcast`) ferment la session si la file est pleine plutôt que de perdre silencieusement un état.
+- Limite d'entrée téléphone → PC : 5 tentatives d'appairage maximum par session (au-delà : `ERROR RATE_LIMITED` et fermeture) ; le débit des autres messages n'est pas limité (la protection réelle est la backpressure de la file d'envoi).
 
 ## 7. Évolution et tests
 
 - `ver` majeure dans l'en-tête ; ajout de champs en fin de payload autorisé dans une même majeure (le récepteur ignore le reliquat), suppression/changement de sens = nouvelle majeure.
 - Vecteurs golden : fichiers binaires hexadécimaux pour chaque type de message, testés côté Java et côté Kotlin (round-trip + décodage de référence).
-- Tests d'intégration : serveur de test en Java pur (sans Minecraft) ↔ client Kotlin JVM ; puis test réel PC↔téléphone en Wi-Fi et en USB.
+- Tests d'intégration : serveur de test en Java pur (sans Minecraft) ↔ client Kotlin JVM (non en place à ce jour) ; test réel PC↔téléphone en Wi-Fi et en USB (en attente de validation matérielle).

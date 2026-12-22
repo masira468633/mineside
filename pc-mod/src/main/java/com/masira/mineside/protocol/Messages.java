@@ -10,6 +10,17 @@ public final class Messages {
 
 	private static final int MAX_EFFECTS = 64;
 	private static final int MAX_TOKEN = 64;
+	/** Bornes de coordonnees acceptees (blocs) pour eviter les debordements de calcul. */
+	private static final int MAX_BLOCK_COORD = 30_000_000;
+	private static final int MAX_QUART_COORD = MAX_BLOCK_COORD / 4;
+	private static final int MAX_CHUNK_COORD = MAX_BLOCK_COORD / 16;
+	private static final int MAX_CELL_COORD = 65_536;
+
+	private static void checkBound(int value, int limit, String label) {
+		if (value < -limit || value > limit) {
+			throw new ProtocolException(label + " hors bornes: " + value);
+		}
+	}
 
 	// ---------------------------------------------------------------- session
 
@@ -67,6 +78,17 @@ public final class Messages {
 			}
 			return new PairOk(token, r.readString());
 		}
+
+		@Override
+		public boolean equals(Object o) {
+			return o instanceof PairOk p && java.util.Arrays.equals(token, p.token)
+					&& java.util.Objects.equals(deviceId, p.deviceId);
+		}
+
+		@Override
+		public int hashCode() {
+			return 31 * java.util.Arrays.hashCode(token) + java.util.Objects.hashCode(deviceId);
+		}
 	}
 
 	public record Auth(String deviceId, byte[] token) {
@@ -81,6 +103,17 @@ public final class Messages {
 				throw new ProtocolException("Taille de jeton invalide: " + token.length);
 			}
 			return new Auth(id, token);
+		}
+
+		@Override
+		public boolean equals(Object o) {
+			return o instanceof Auth a && java.util.Arrays.equals(token, a.token)
+					&& java.util.Objects.equals(deviceId, a.deviceId);
+		}
+
+		@Override
+		public int hashCode() {
+			return 31 * java.util.Arrays.hashCode(token) + java.util.Objects.hashCode(deviceId);
 		}
 	}
 
@@ -175,6 +208,20 @@ public final class Messages {
 		public MapChunk(String dimension, int chunkX, int chunkZ, int kind, List<PaletteEntry> palette,
 				List<BiomeEntry> biomes, byte[] columns) {
 			this(dimension, chunkX, chunkZ, kind, palette, biomes, columns, 0);
+		}
+
+		@Override
+		public boolean equals(Object o) {
+			return o instanceof MapChunk m && chunkX == m.chunkX && chunkZ == m.chunkZ && kind == m.kind
+					&& y == m.y && java.util.Objects.equals(dimension, m.dimension)
+					&& java.util.Objects.equals(palette, m.palette) && java.util.Objects.equals(biomes, m.biomes)
+					&& java.util.Arrays.equals(columns, m.columns);
+		}
+
+		@Override
+		public int hashCode() {
+			int h = java.util.Objects.hash(dimension, chunkX, chunkZ, kind, palette, biomes, y);
+			return 31 * h + java.util.Arrays.hashCode(columns);
 		}
 
 		public void encode(PayloadWriter w) {
@@ -386,8 +433,8 @@ public final class Messages {
 			float xpProgress = r.readF32();
 			int air = r.readU16();
 			int n = r.readVarInt();
-			if (n > MAX_EFFECTS) {
-				throw new ProtocolException("Trop d'effets: " + n);
+			if (n < 0 || n > MAX_EFFECTS) {
+				throw new ProtocolException("Nombre d'effets invalide: " + n);
 			}
 			List<Effect> effects = new ArrayList<>(n);
 			for (int i = 0; i < n; i++) {
@@ -533,6 +580,9 @@ public final class Messages {
 			if (dimension.isEmpty() || dimension.length() > 128) {
 				throw new ProtocolException("Dimension seed invalide");
 			}
+			checkBound(qx, MAX_QUART_COORD, "quartX");
+			checkBound(qz, MAX_QUART_COORD, "quartZ");
+			checkBound(qy, 2_000_000, "quartY");
 			int extFlags = 0;
 			int span = size;
 			if (r.remaining() >= 3) {
@@ -639,6 +689,8 @@ public final class Messages {
 			if (dimension.isEmpty() || dimension.length() > 128) {
 				throw new ProtocolException("Dimension seed invalide");
 			}
+			checkBound(cellX, MAX_CELL_COORD, "cellX");
+			checkBound(cellZ, MAX_CELL_COORD, "cellZ");
 			return new SeedStructuresRequest(requestId, dimension, cellX, cellZ);
 		}
 	}
@@ -699,6 +751,8 @@ public final class Messages {
 			if (dimension.isEmpty() || dimension.length() > 128) {
 				throw new ProtocolException("Dimension seed invalide");
 			}
+			checkBound(cx, MAX_CHUNK_COORD, "chunkX");
+			checkBound(cz, MAX_CHUNK_COORD, "chunkZ");
 			return new SeedTerrainRequest(requestId, dimension, cx, cz);
 		}
 	}
@@ -710,6 +764,21 @@ public final class Messages {
 	 */
 	public record SeedTerrainChunk(int requestId, String dimension, int chunkX, int chunkZ, int flags,
 			List<PaletteEntry> palette, List<BiomeEntry> biomes, byte[] columns) {
+		@Override
+		public boolean equals(Object o) {
+			return o instanceof SeedTerrainChunk t && requestId == t.requestId && chunkX == t.chunkX
+					&& chunkZ == t.chunkZ && flags == t.flags
+					&& java.util.Objects.equals(dimension, t.dimension)
+					&& java.util.Objects.equals(palette, t.palette) && java.util.Objects.equals(biomes, t.biomes)
+					&& java.util.Arrays.equals(columns, t.columns);
+		}
+
+		@Override
+		public int hashCode() {
+			int h = java.util.Objects.hash(requestId, dimension, chunkX, chunkZ, flags, palette, biomes);
+			return 31 * h + java.util.Arrays.hashCode(columns);
+		}
+
 		public void encode(PayloadWriter w) {
 			w.writeI32(requestId).writeString(dimension).writeI32(chunkX).writeI32(chunkZ).writeU8(flags);
 			w.writeVarInt(palette.size());
@@ -777,6 +846,8 @@ public final class Messages {
 			if (span < size || span > Protocol.SEED_RELIEF_MAX_SPAN_BLOCKS || span % size != 0) {
 				throw new ProtocolException("Etendue de relief invalide: " + span + " (size " + size + ")");
 			}
+			checkBound(bx, MAX_BLOCK_COORD, "blockX");
+			checkBound(bz, MAX_BLOCK_COORD, "blockZ");
 			return new SeedReliefRequest(requestId, dimension, bx, bz, span, size);
 		}
 	}
@@ -882,6 +953,8 @@ public final class Messages {
 			if (minRadius < 0 || minRadius > 1024) {
 				throw new ProtocolException("Rayon de plat invalide: " + minRadius);
 			}
+			checkBound(originX, MAX_BLOCK_COORD, "originX");
+			checkBound(originZ, MAX_BLOCK_COORD, "originZ");
 			return new SeedSearchRequest(requestId, kind, dimension, originX, originZ, maxRadius, primary,
 					secondary, maxDistance, minRadius);
 		}

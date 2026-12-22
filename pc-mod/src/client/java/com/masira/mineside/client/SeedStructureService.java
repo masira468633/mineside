@@ -77,6 +77,8 @@ final class SeedStructureService {
 		}
 	};
 	private final Set<Class<?>> unknownPlacements = new HashSet<>();
+	private final Object ensureLock = new Object();
+	private ChunkGeneratorStructureState ensuredState;
 	private volatile long lastServerId = 0L;
 	private final AtomicLong generation = new AtomicLong();
 
@@ -175,6 +177,29 @@ final class SeedStructureService {
 		return copy;
 	}
 
+	/**
+	 * generatePositions/ensureStructuresGenerated n'est pas synchronise : a executer sur le thread
+	 * serveur, une seule fois par etat de generateur (sinon chaque cellule coute un tick serveur).
+	 */
+	private void ensureStructuresGenerated(ServerLevel level, ChunkGeneratorStructureState state) {
+		synchronized (ensureLock) {
+			if (ensuredState == state) {
+				return;
+			}
+		}
+		try {
+			level.getServer().submit(state::ensureStructuresGenerated).get(5, TimeUnit.SECONDS);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException("Generation des structures interrompue", e);
+		} catch (Exception e) {
+			throw new IllegalStateException("Generation des structures impossible", e);
+		}
+		synchronized (ensureLock) {
+			ensuredState = state;
+		}
+	}
+
 	private List<Messages.StructureEntry> findAll(ServerLevel level, int cellX, int cellZ) {
 		if (!level.getServer().getWorldGenSettings().options().generateStructures()) {
 			return List.of();
@@ -182,8 +207,7 @@ final class SeedStructureService {
 		ServerChunkCache source = level.getChunkSource();
 		ChunkGenerator generator = source.getGenerator();
 		ChunkGeneratorStructureState state = source.getGeneratorState();
-		// generatePositions/ensureStructuresGenerated n'est pas synchronise : a executer sur le thread serveur.
-		level.getServer().submit(state::ensureStructuresGenerated).join();
+		ensureStructuresGenerated(level, state);
 		long seed = state.getLevelSeed();
 		Registry<Structure> structureRegistry = level.registryAccess().lookupOrThrow(Registries.STRUCTURE);
 		StructureTemplateManager templates = level.getStructureTemplateManager();

@@ -74,6 +74,8 @@ final class GameCollector implements LocalServer.Listener {
 	private final ConcurrentLinkedQueue<PendingSync> pending = new ConcurrentLinkedQueue<>();
 	private final ConcurrentLinkedQueue<String> pendingChat = new ConcurrentLinkedQueue<>();
 	private final List<Messages.Slot> sentSlots = new ArrayList<>(SLOT_COUNT);
+	private final java.util.Set<LocalServer.ClientSession> inventorySynced = java.util.Collections
+			.newSetFromMap(new java.util.IdentityHashMap<>());
 	private final ChunkExtractor map = new ChunkExtractor();
 	private final SeedMapService seedMap = new SeedMapService();
 	private final SeedStructureService seedStructures = new SeedStructureService();
@@ -90,7 +92,7 @@ final class GameCollector implements LocalServer.Listener {
 	private boolean inGame;
 	private boolean slotsReady;
 	private boolean wasDead;
-	private boolean marksDirty;
+	private volatile boolean marksDirty;
 	private int syncId;
 	private long lastWorldAt;
 	private long lastPlayerAt;
@@ -99,6 +101,8 @@ final class GameCollector implements LocalServer.Listener {
 	private long lastMarksAt;
 	private volatile String worldLabel = "";
 	private volatile String currentWorldKey = "";
+	private String seedWorldKey = "";
+	private long seedValue;
 
 	private static int[][] buildScanOffsets() {
 		List<int[]> offsets = new ArrayList<>();
@@ -149,16 +153,13 @@ final class GameCollector implements LocalServer.Listener {
 
 	@Override
 	public void onRequestSync(LocalServer.ClientSession session, int flags) {
-		if ((flags & Protocol.SYNC_MAP) != 0) {
-			map.onRequestMap(session);
+		int wanted = flags & (Protocol.SYNC_WORLD | Protocol.SYNC_PLAYER | Protocol.SYNC_INVENTORY
+				| Protocol.SYNC_MAP);
+		if (wanted == 0) {
+			wanted = Protocol.SYNC_PLAYER;
 		}
-		int wanted = flags & (Protocol.SYNC_WORLD | Protocol.SYNC_PLAYER | Protocol.SYNC_INVENTORY);
-		if (wanted != 0 || (flags & Protocol.SYNC_MAP) == 0) {
-			if (wanted == 0) {
-				wanted = Protocol.SYNC_PLAYER;
-			}
-			pending.add(new PendingSync(session, wanted));
-		}
+		// Tout est traite sur le thread client au tick suivant (y compris la carte).
+		pending.add(new PendingSync(session, wanted));
 	}
 
 	@Override
@@ -170,7 +171,10 @@ final class GameCollector implements LocalServer.Listener {
 		if (clean.isEmpty() || clean.length() > MAX_CHAT_CHARS || clean.startsWith("/")) {
 			return;
 		}
-		pendingChat.offer(clean);
+		// File de chat bornee : au-dela, on ignore le message (jamais de spam en rafale).
+		if (pendingChat.size() < 8) {
+			pendingChat.offer(clean);
+		}
 	}
 
 	@Override
@@ -201,6 +205,7 @@ final class GameCollector implements LocalServer.Listener {
 	@Override
 	public void onSessionClosed(LocalServer.ClientSession session) {
 		pending.removeIf(p -> p.session() == session);
+		inventorySynced.remove(session);
 		map.onSessionClosed(session);
 	}
 
@@ -281,15 +286,18 @@ final class GameCollector implements LocalServer.Listener {
 			lastEntitiesAt = 0L;
 			lastMarksAt = 0L;
 		}
-		// Chat du téléphone -> chat Minecraft (toujours sur le thread client).
-		String chat;
-		while ((chat = pendingChat.poll()) != null) {
-			try {
-				if (mc.player != null && mc.player.connection != null) {
-					mc.player.connection.sendChat(chat);
+		// Chat du téléphone -> chat Minecraft (toujours sur le thread client), un message par tick.
+		String chat = pendingChat.poll();
+		if (chat != null) {
+			boolean remote = mc.getSingleplayerServer() == null;
+			if (!remote || config.allowRemoteChat) {
+				try {
+					if (mc.player != null && mc.player.connection != null) {
+						mc.player.connection.sendChat(chat);
+					}
+				} catch (Throwable ignored) {
+					// chat indisponible (déconnexion en cours)
 				}
-			} catch (Throwable ignored) {
-				// chat indisponible (déconnexion en cours)
 			}
 		}
 		List<LocalServer.ClientSession> sessions = server.readySessions();
@@ -302,6 +310,9 @@ final class GameCollector implements LocalServer.Listener {
 				continue;
 			}
 			int flags = request.flags();
+			if ((flags & Protocol.SYNC_MAP) != 0) {
+				map.onRequestMap(session);
+			}
 			if ((flags & Protocol.SYNC_WORLD) != 0) {
 				server.send(session, Protocol.WORLD_STATE, LocalServer.encode(buildWorld(mc, level, player)));
 				lastWorldAt = now;
@@ -317,6 +328,18 @@ final class GameCollector implements LocalServer.Listener {
 		}
 		if (sessions.isEmpty()) {
 			return;
+		}
+		// Inventaire : chaque session doit recevoir un INVENTORY_FULL a sa premiere activation.
+		inventorySynced.removeIf(s -> s.closed.get() || !s.subscriptions.inventoryEnabled());
+		boolean inventoryMissing = false;
+		for (LocalServer.ClientSession session : sessions) {
+			if (session.subscriptions.inventoryEnabled() && !inventorySynced.contains(session)) {
+				inventoryMissing = true;
+				break;
+			}
+		}
+		if (inventoryMissing) {
+			resyncInventory(sessions, player);
 		}
 
 		int rate = effectiveRate(sessions);
@@ -375,6 +398,8 @@ final class GameCollector implements LocalServer.Listener {
 		inGame = false;
 		slotsReady = false;
 		sentSlots.clear();
+		inventorySynced.clear();
+		seedWorldKey = "";
 		worldLabel = "";
 		syncId++;
 	}
@@ -400,6 +425,7 @@ final class GameCollector implements LocalServer.Listener {
 		for (LocalServer.ClientSession session : sessions) {
 			if (session.subscriptions.inventoryEnabled()) {
 				server.send(session, Protocol.INVENTORY_FULL, payload);
+				inventorySynced.add(session);
 			}
 		}
 	}
@@ -530,14 +556,20 @@ final class GameCollector implements LocalServer.Listener {
 		currentWorldKey = worldKey;
 		long seed = 0L;
 		if (mc.hasSingleplayerServer()) {
-			try {
-				IntegratedServer integrated = mc.getSingleplayerServer();
-				if (integrated != null && integrated.overworld() != null) {
-					seed = integrated.overworld().getSeed();
+			if (!worldKey.equals(seedWorldKey)) {
+				try {
+					IntegratedServer integrated = mc.getSingleplayerServer();
+					if (integrated != null) {
+						// WorldGenSettings du serveur integre : pas d'acces au ServerLevel hors de son thread.
+						seed = integrated.getWorldGenSettings().options().seed();
+					}
+				} catch (Throwable ignored) {
+					// graine indisponible
 				}
-			} catch (Throwable ignored) {
-				// graine indisponible
+				seedValue = seed;
+				seedWorldKey = worldKey;
 			}
+			seed = seedValue;
 		}
 		return new Messages.WorldState(worldKey, worldName, serverAddress, dimension, dayTime, gameTime, biome, flags,
 				difficulty, level.getSeaLevel(), seed);

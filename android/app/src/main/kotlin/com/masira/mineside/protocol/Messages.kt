@@ -4,6 +4,15 @@ package com.masira.mineside.protocol
 object Messages {
     private const val MAX_EFFECTS = 64
     private const val MAX_TOKEN = 64
+    // Memes bornes que le mod PC : coordonnees en blocs, quarts, chunks et cellules.
+    private const val MAX_BLOCK_COORD = 30_000_000
+    private const val MAX_QUART_COORD = MAX_BLOCK_COORD / 4
+    private const val MAX_CHUNK_COORD = MAX_BLOCK_COORD / 16
+    private const val MAX_CELL_COORD = 65_536
+
+    private fun checkBound(value: Int, limit: Int, label: String) {
+        if (value < -limit || value > limit) throw ProtocolException("$label hors bornes: $value")
+    }
 
     // ---------------------------------------------------------------- session
 
@@ -457,7 +466,7 @@ object Messages {
                 val xpProgress = r.readF32()
                 val air = r.readU16()
                 val n = r.readVarInt()
-                if (n > MAX_EFFECTS) throw ProtocolException("Trop d'effets: $n")
+                if (n < 0 || n > MAX_EFFECTS) throw ProtocolException("Nombre d'effets invalide: $n")
                 val effects = ArrayList<Effect>(n)
                 for (i in 0 until n) effects.add(Effect.decode(r))
                 val skyAccess = if (r.remaining() >= 1) r.readU8() else 0
@@ -604,6 +613,9 @@ object Messages {
                 if (span < size || span > Protocol.SEED_MAP_MAX_SPAN_QUARTS || span % size != 0) {
                     throw ProtocolException("Étendue de tuile seed invalide: $span (size $size)")
                 }
+                checkBound(qx, MAX_QUART_COORD, "quartX")
+                checkBound(qz, MAX_QUART_COORD, "quartZ")
+                checkBound(qy, 2_000_000, "quartY")
                 return SeedMapRequest(requestId, dimension, qx, qz, qy, size, extFlags, span)
             }
         }
@@ -663,6 +675,10 @@ object Messages {
                 val qx = r.readI32()
                 val qz = r.readI32()
                 val qy = r.readI32()
+                if (dimension.isEmpty() || dimension.length > 128) throw ProtocolException("Dimension seed invalide")
+                checkBound(qx, MAX_QUART_COORD, "quartX")
+                checkBound(qz, MAX_QUART_COORD, "quartZ")
+                checkBound(qy, 2_000_000, "quartY")
                 val size = r.readU16()
                 if (size < 1 || size > Protocol.SEED_MAP_MAX_SIZE) throw ProtocolException("Taille de tuile seed invalide: $size")
                 val flags = r.readU8()
@@ -698,6 +714,8 @@ object Messages {
                 val cellX = r.readI32()
                 val cellZ = r.readI32()
                 if (dimension.isEmpty() || dimension.length > 128) throw ProtocolException("Dimension seed invalide")
+                checkBound(cellX, MAX_CELL_COORD, "cellX")
+                checkBound(cellZ, MAX_CELL_COORD, "cellZ")
                 return SeedStructuresRequest(requestId, dimension, cellX, cellZ)
             }
         }
@@ -772,6 +790,8 @@ object Messages {
                 val cx = r.readI32()
                 val cz = r.readI32()
                 if (dimension.isEmpty() || dimension.length > 128) throw ProtocolException("Dimension seed invalide")
+                checkBound(cx, MAX_CHUNK_COORD, "chunkX")
+                checkBound(cz, MAX_CHUNK_COORD, "chunkZ")
                 return SeedTerrainRequest(requestId, dimension, cx, cz)
             }
         }
@@ -846,8 +866,10 @@ object Messages {
                 if (dimension.isEmpty() || dimension.length > 128) throw ProtocolException("Dimension relief invalide")
                 if (size < 1 || size > Protocol.SEED_RELIEF_MAX_SIZE) throw ProtocolException("Taille de relief invalide: $size")
                 if (span < size || span > Protocol.SEED_RELIEF_MAX_SPAN_BLOCKS || span % size != 0) {
-                    throw ProtocolException("�tendue de relief invalide: $span (size $size)")
+                    throw ProtocolException("Étendue de relief invalide: $span (size $size)")
                 }
+                checkBound(bx, MAX_BLOCK_COORD, "blockX")
+                checkBound(bz, MAX_BLOCK_COORD, "blockZ")
                 return SeedReliefRequest(requestId, dimension, bx, bz, span, size)
             }
         }
@@ -957,6 +979,8 @@ object Messages {
                 if (primary.length > 128 || secondary.length > 128) throw ProtocolException("Filtre de recherche trop long")
                 if (maxDistance < 0 || maxDistance > Protocol.SEED_SEARCH_MAX_RADIUS) throw ProtocolException("Distance de recherche invalide: $maxDistance")
                 if (minRadius < 0 || minRadius > 1024) throw ProtocolException("Rayon de plat invalide: $minRadius")
+                checkBound(originX, MAX_BLOCK_COORD, "originX")
+                checkBound(originZ, MAX_BLOCK_COORD, "originZ")
                 return SeedSearchRequest(requestId, kind, dimension, originX, originZ, maxRadius, primary, secondary, maxDistance, minRadius)
             }
         }
